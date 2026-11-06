@@ -1,12 +1,7 @@
 import { z } from "zod";
 import type { ChapterItem } from "../core/chapter";
-import {
-  type Glossary,
-  type Word,
-  allWords,
-  findCharacter,
-  relatedTranslated,
-} from "../core/glossary";
+import { type Glossary, type Word, allWords, findCharacter } from "../core/glossary";
+import { DEFAULT_REFERENCES, type ReferenceStrategy, chunkTermsFor, relatedFor } from "../core/references";
 import { itemsText, textLines } from "../core/text";
 import type { Usage } from "../ports/llm";
 import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
@@ -31,41 +26,71 @@ export function wordsToTranslate(glossary: Glossary, items: readonly ChapterItem
   return allWords(glossary).filter((w) => w.translation === undefined && text.includes(w.source));
 }
 
-function genderLabel(g: "male" | "female" | "unknown"): string {
+export function genderLabel(g: "male" | "female" | "unknown"): string {
   return g === "male" ? "男（推測）" : g === "female" ? "女（推測）" : "不明";
+}
+
+export interface WordEntry {
+  source: string;
+  kind: "term" | "person";
+  /** 已轉成顯示用的文字，例如「男（推測）」；只有人名有 */
+  genderLabel?: string;
+  /** 同一角色、已有譯名的其他叫法 */
+  siblings: { source: string; translation: string }[];
+  related: { source: string; translation: string }[];
+}
+
+/** 組 user 訊息。pipeline 與實驗重播共用，確保格式一致。 */
+export function renderTranslateMessage(
+  entries: readonly WordEntry[],
+  body: string,
+  chunkTerms: readonly { source: string; translation: string }[] = [],
+): string {
+  const lines = entries.map((w, i) => {
+    const parts = [`${i + 1}. ${w.source}（${w.kind === "person" ? "人名" : "術語"}）`];
+    if (w.genderLabel) parts.push(`性別：${w.genderLabel}`);
+    if (w.siblings.length > 0) {
+      parts.push(`同一角色的其他叫法：${w.siblings.map((f) => `${f.source}→${f.translation}`).join("、")}`);
+    }
+    if (w.related.length > 0) {
+      parts.push(`看起來相關、已翻譯的詞（不一定是同一個人或同一個東西）：${w.related.map((r) => `${r.source}→${r.translation}`).join("、")}`);
+    }
+    return parts.join("｜");
+  });
+  const known =
+    chunkTerms.length > 0
+      ? `【這段文字裡已有譯名的術語】\n${chunkTerms.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
+      : "";
+  return `【要翻譯的詞】\n${lines.join("\n")}\n\n${known}【文本】\n${body}`;
 }
 
 export function buildTranslateMessage(
   glossary: Glossary,
   words: readonly Word[],
   items: readonly ChapterItem[],
+  strategy: ReferenceStrategy = DEFAULT_REFERENCES,
 ): string {
-  const lines = words.map((w, i) => {
-    const parts = [`${i + 1}. ${w.source}（${w.kind === "person" ? "人名" : "術語"}）`];
-    if (w.kind === "person" && w.characterId) {
-      const character = findCharacter(glossary, w.characterId);
-      if (character) {
-        parts.push(`性別：${genderLabel(character.gender)}`);
-        const siblings = character.forms.filter((f) => f.source !== w.source && f.translation);
-        if (siblings.length > 0) {
-          parts.push(`同一角色的其他叫法：${siblings.map((f) => `${f.source}→${f.translation}`).join("、")}`);
-        }
-      }
-    }
-    const related = relatedTranslated(glossary, w.source).filter(
-      (r) => !(w.characterId && r.characterId === w.characterId),
-    );
-    if (related.length > 0) {
-      parts.push(`看起來相關、已翻譯的詞（不一定是同一個人或同一個東西）：${related.map((r) => `${r.source}→${r.translation}`).join("、")}`);
-    }
-    return parts.join("｜");
+  const translated = allWords(glossary).filter((w): w is Word & { translation: string } => w.translation !== undefined);
+  const entries: WordEntry[] = words.map((w) => {
+    const character = w.kind === "person" && w.characterId ? findCharacter(glossary, w.characterId) : undefined;
+    return {
+      source: w.source,
+      kind: w.kind,
+      ...(character && { genderLabel: genderLabel(character.gender) }),
+      siblings: character
+        ? character.forms
+            .filter((f) => f.source !== w.source && f.translation)
+            .map((f) => ({ source: f.source, translation: f.translation as string }))
+        : [],
+      related: relatedFor(w, translated, strategy),
+    };
   });
 
   const body = textLines(items).map((line) => {
     const item = items[line.index] as ChapterItem;
     return "title" in item ? `[標題] ${line.text}` : line.text;
   });
-  return `【要翻譯的詞】\n${lines.join("\n")}\n\n【文本】\n${body.join("\n\n")}`;
+  return renderTranslateMessage(entries, body.join("\n\n"), chunkTermsFor(itemsText(items), translated, strategy));
 }
 
 export function verifyTranslations(
@@ -98,14 +123,14 @@ export interface TranslateResult {
 /** 這個小塊沒有需要翻譯的詞時不呼叫 AI，回傳 undefined。 */
 export async function translateChunk(
   deps: StepDeps,
-  args: { glossary: Glossary; items: readonly ChapterItem[] } & CallOptions,
+  args: { glossary: Glossary; items: readonly ChapterItem[]; references?: ReferenceStrategy } & CallOptions,
 ): Promise<TranslateResult | undefined> {
   const words = wordsToTranslate(args.glossary, args.items);
   if (words.length === 0) return undefined;
 
   const result = await deps.model.generate({
     system: deps.systemPrompt,
-    messages: [{ role: "user", content: buildTranslateMessage(args.glossary, words, args.items) }],
+    messages: [{ role: "user", content: buildTranslateMessage(args.glossary, words, args.items, args.references) }],
     output: { type: "json", schema: translateSchema },
     ...(args.signal && { signal: args.signal }),
     meta: callMeta("translate-words", args),

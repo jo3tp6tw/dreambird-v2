@@ -1,0 +1,71 @@
+import type { LlmInput } from "../ports/llm";
+
+/**
+ * 流程測試用的「劇本」：不依賴真的模型，依步驟與輸入給出合理的答案。
+ * 劇本只認得幾個固定的詞，所以測試用的小說也只用這幾個詞。
+ */
+export const SCRIPT = {
+  terms: ["상태창"],
+  people: ["나현이", "백나현"],
+  translations: { 나현이: "娜賢", 백나현: "白娜賢", 상태창: "狀態視窗" } as Record<string, string>,
+};
+
+export type StepName = "extract-glossary" | "classify-characters" | "merge-characters" | "translate-words";
+
+function lineWith(text: string, needle: string): string | undefined {
+  return text.split("\n").find((l) => l.includes(needle));
+}
+
+function sectionAfter(text: string, marker: string): string {
+  const at = text.indexOf(marker);
+  return at < 0 ? "" : text.slice(at + marker.length);
+}
+
+export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
+  const user = input.messages[0]?.content ?? "";
+
+  if (step === "extract-glossary") {
+    const known = user.includes("【文本】") ? user.slice(0, user.indexOf("【文本】")) : "";
+    const text = sectionAfter(user, "【文本】");
+    const fresh = (w: string) => text.includes(w) && !known.includes(w);
+    return { terms: SCRIPT.terms.filter(fresh), characters: SCRIPT.people.filter(fresh) };
+  }
+
+  if (step === "classify-characters") {
+    const list = user.slice(0, user.indexOf("【參考文本】"));
+    const ids = [...list.matchAll(/\[(p\d+)\]/g)].map((m) => m[1] as string);
+    const evidence = lineWith(sectionAfter(user, "【參考文本】"), "백나현");
+    return ids.length >= 2 && evidence ? { same: [{ ids, evidence }] } : { same: [] };
+  }
+
+  if (step === "merge-characters") {
+    const list = user.slice(0, user.indexOf("【文本】"));
+    const text = sectionAfter(user, "【文本】");
+    const evidence = lineWith(text, "그녀");
+    const target = list.split("\n").find((l) => l.includes("백나현"));
+    const id = target ? /\[(p\d+)\]/.exec(target)?.[1] : undefined;
+    return { same: [], genders: evidence && id ? [{ id, gender: "female", evidence }] : [] };
+  }
+
+  // translate-words
+  const list = user.slice(0, user.indexOf("【文本】"));
+  const translations = list
+    .split("\n")
+    .map((l) => /^\d+\. (.+?)（/.exec(l)?.[1])
+    .filter((w): w is string => w !== undefined && w in SCRIPT.translations)
+    .map((source) => ({ source, translation: SCRIPT.translations[source] as string }));
+  return { translations };
+}
+
+/** 依 meta.step 分派的 handler，給 createHandlerModel 用。 */
+export function scriptedHandler(input: LlmInput): unknown {
+  return scriptedAnswer(input.meta?.step as StepName, input);
+}
+
+/** HTTP 版（e2e）用：依 json schema 的欄位判斷是哪個步驟。 */
+export function stepFromSchemaKeys(keys: readonly string[]): StepName {
+  if (keys.includes("translations")) return "translate-words";
+  if (keys.includes("genders")) return "merge-characters";
+  if (keys.includes("same")) return "classify-characters";
+  return "extract-glossary";
+}

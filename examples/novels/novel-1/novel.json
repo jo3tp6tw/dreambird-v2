@@ -1,0 +1,45 @@
+{
+  "id": "novel-1",
+  "chapters": [
+    {
+      "id": "1",
+      "file": "chapters/001.json"
+    },
+    {
+      "id": "2",
+      "file": "chapters/002.json"
+    },
+    {
+      "id": "3",
+      "file": "chapters/003.json"
+    },
+    {
+      "id": "4",
+      "file": "chapters/004.json"
+    },
+    {
+      "id": "5",
+      "file": "chapters/005.json"
+    },
+    {
+      "id": "6",
+      "file": "chapters/006.json"
+    },
+    {
+      "id": "7",
+      "file": "chapters/007.json"
+    },
+    {
+      "id": "8",
+      "file": "chapters/008.json"
+    },
+    {
+      "id": "9",
+      "file": "chapters/009.json"
+    },
+    {
+      "id": "10",
+      "file": "chapters/010.json"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "novel-a",
+  "chapters": [
+    { "id": "c1", "file": "chapters/001.json" },
+    { "id": "c2", "file": "chapters/002.json" }
+  ]
+}

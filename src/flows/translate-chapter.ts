@@ -70,6 +70,8 @@ export interface PretranslateReport {
     povNotes: PovNote[];
     tempTerms: string[];
     tempTermsRejected: RejectedTempTerm[];
+    /** 視角是空的而重問的次數 */
+    retries: number;
   }[];
   /** 整章的視角（已合併相鄰相同的段落） */
   pov: PovSegment[];
@@ -217,6 +219,7 @@ async function runPretranslate(ctx: Context): Promise<PretranslateReport> {
         povNotes: [],
         tempTerms: [],
         tempTermsRejected: [],
+        retries: 0,
       });
       continue;
     }
@@ -232,6 +235,7 @@ async function runPretranslate(ctx: Context): Promise<PretranslateReport> {
       povNotes: result.povNotes,
       tempTerms: result.tempTerms.map((t) => t.source),
       tempTermsRejected: result.tempTermsRejected,
+      retries: result.retries,
     });
   }
 

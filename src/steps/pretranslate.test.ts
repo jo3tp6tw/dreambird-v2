@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { povFor } from "../core/analysis";
 import type { IndexedItem } from "../core/chunk";
 import { type Character, emptyGlossary } from "../core/glossary";
+import { createFakeModel } from "../testing/fake-model";
 import {
+  analyzeChunk,
   buildPretranslateMessage,
   limitTempTerms,
   mergeAdjacent,
@@ -152,5 +154,64 @@ describe("流程五：輸入", () => {
     expect(message).not.toContain("***");
     expect(message).toContain("第一人稱，「我」是 백나현");
     expect(message).toContain("【前面已經收的暫時術語（不要重複輸出）】\n형");
+  });
+});
+
+describe("流程五：視角是空的時重問", () => {
+  const chapterItems = entries.map((e) => e.item);
+  const args = { glossary: emptyGlossary(), entries, chapterItems };
+  const answer = (pov: unknown[]) => JSON.stringify({ pov, tempTerms: [] });
+  const good = { start: 0, person: "third", viewpoint: null, evidence: "도현은 형을 생각했다." };
+  const badEvidence = { start: 0, person: "third", viewpoint: null, evidence: "없는 문장이다." };
+
+  it("第一次就有有效視角時只呼叫一次", async () => {
+    const model = createFakeModel([answer([good])]);
+    const result = await analyzeChunk({ model, systemPrompt: "S" }, args);
+    expect(model.calls).toHaveLength(1);
+    expect(result?.retries).toBe(0);
+    expect(result?.segments).toEqual([{ start: 0, person: "third", viewpoint: null }]);
+  });
+
+  it("回空陣列時重問一次，帶著上一次的回答與回饋，採用第二次的結果並累加用量", async () => {
+    const model = createFakeModel([answer([]), answer([good])]);
+    const result = await analyzeChunk({ model, systemPrompt: "S" }, args);
+    expect(model.calls).toHaveLength(2);
+    expect(result?.retries).toBe(1);
+    expect(result?.segments).toEqual([{ start: 0, person: "third", viewpoint: null }]);
+    expect(result?.usage).toEqual({ inputTokens: 2, outputTokens: 2 });
+    const messages = model.calls[1]?.messages ?? [];
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(messages[1]?.content).toBe(answer([]));
+    expect(messages[2]?.content).toContain("空陣列");
+  });
+
+  it("依據全部找不到時重問，回饋寫出被剔除的 start 與原因", async () => {
+    const model = createFakeModel([answer([badEvidence]), answer([good])]);
+    const result = await analyzeChunk({ model, systemPrompt: "S" }, args);
+    expect(model.calls).toHaveLength(2);
+    expect(result?.retries).toBe(1);
+    expect(result?.segments).toHaveLength(1);
+    expect(result?.povRejected).toEqual([{ start: 0, reason: "evidence-not-found", attempt: 1 }]);
+    expect(model.calls[1]?.messages[2]?.content).toContain("start 0");
+  });
+
+  it("兩次都失敗、有前一個大塊的視角時沿用它，並記 carriedOver", async () => {
+    const model = createFakeModel([answer([]), answer([badEvidence])]);
+    const result = await analyzeChunk(
+      { model, systemPrompt: "S" },
+      { ...args, previousPov: { start: 0, person: "third", viewpoint: "도현" } },
+    );
+    expect(model.calls).toHaveLength(2);
+    expect(result?.retries).toBe(1);
+    expect(result?.segments).toEqual([{ start: 0, person: "third", viewpoint: "도현" }]);
+    expect(result?.povNotes).toContainEqual({ start: 0, carriedOver: true });
+  });
+
+  it("兩次都失敗、沒有前一個大塊的視角時保持空的，不丟錯", async () => {
+    const model = createFakeModel([answer([])]);
+    const result = await analyzeChunk({ model, systemPrompt: "S" }, args);
+    expect(model.calls).toHaveLength(2);
+    expect(result?.retries).toBe(1);
+    expect(result?.segments).toEqual([]);
   });
 });

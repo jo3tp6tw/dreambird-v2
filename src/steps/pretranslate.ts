@@ -4,7 +4,7 @@ import type { ChapterItem } from "../core/chapter";
 import type { IndexedItem } from "../core/chunk";
 import { type Character, type Glossary, findHits, hasSource } from "../core/glossary";
 import { itemsText, quoteIn } from "../core/text";
-import type { Usage } from "../ports/llm";
+import type { Message, Usage } from "../ports/llm";
 import { genderLabel } from "./translate-words";
 import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
 
@@ -45,6 +45,8 @@ export const MAX_TEMP_TERMS = 15;
 export interface RejectedPov {
   start: number;
   reason: "not-a-text-line" | "duplicate-start" | "evidence-not-found";
+  /** 第幾次回答被剔除的（analyzeChunk 才會填） */
+  attempt?: number;
 }
 
 export interface PovNote {
@@ -53,6 +55,8 @@ export interface PovNote {
   unknownCharacter?: string;
   /** 第一段不是從大塊開頭開始，已延伸到開頭 */
   extendedFrom?: number;
+  /** 重問後仍沒有有效的視角，沿用前一個大塊的視角 */
+  carriedOver?: true;
 }
 
 export interface RejectedTempTerm {
@@ -251,6 +255,38 @@ export function limitTempTerms(
   };
 }
 
+// ---------- 重問 ----------
+
+/** 視角驗證後是空的時，最多問幾次（含第一次）。 */
+export const MAX_POV_ATTEMPTS = 2;
+
+const REJECT_REASON_TEXT: Record<RejectedPov["reason"], string> = {
+  "not-a-text-line": "start 不是文本裡的段落編號",
+  "duplicate-start": "start 和另一段重複",
+  "evidence-not-found": "evidence 在那一段的範圍裡找不到（必須從單一段落逐字照抄一句旁白）",
+};
+
+/** 上一次的回答沒有任何有效的視角時，告訴模型原因並要求重新輸出。 */
+export function buildPovFeedback(rejected: readonly RejectedPov[], answerWasEmpty: boolean): string {
+  const lines: string[] = [];
+  if (answerWasEmpty) {
+    lines.push("你的 pov 是空陣列。每段文本都有敘述視角，pov 至少要有一段，不可以是空陣列。");
+  } else {
+    lines.push("你的 pov 裡每一段都沒有通過檢查：");
+    for (const r of rejected) lines.push(`- start ${r.start}：${REJECT_REASON_TEXT[r.reason]}`);
+  }
+  lines.push(
+    "請重新輸出完整的 JSON（pov 與 tempTerms）。pov 至少一段，第一段從文本的第一個段落開始；" +
+      "evidence 只能從那一段範圍內的某一個段落裡逐字照抄一句旁白，不跨段、不改寫、不取自對話。",
+  );
+  return lines.join("\n");
+}
+
+/** 大塊裡第一個文字段落（標題或段落）的編號。 */
+function firstTextLine(entries: readonly IndexedItem[]): number | undefined {
+  return entries.find(({ item }) => "title" in item || "paragraph" in item)?.index;
+}
+
 // ---------- 呼叫 ----------
 
 export interface PretranslateResult {
@@ -259,6 +295,8 @@ export interface PretranslateResult {
   povNotes: PovNote[];
   tempTerms: AcceptedTempTerm[];
   tempTermsRejected: RejectedTempTerm[];
+  /** 視角是空的而重問的次數 */
+  retries: number;
   usage: Usage;
 }
 
@@ -288,16 +326,47 @@ export async function analyzeChunk(
     ...(args.previousPov && { previousPov: args.previousPov }),
   });
 
-  const result = await deps.model.generate({
-    system: deps.systemPrompt,
-    messages: [{ role: "user", content: message }],
-    output: { type: "json", schema: pretranslateSchema },
-    ...(args.signal && { signal: args.signal }),
-    meta: callMeta("pretranslate", args),
-  });
-  const answer = pretranslateSchema.parse(result.object);
+  const messages: Message[] = [{ role: "user", content: message }];
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  const povRejected: RejectedPov[] = [];
+  let retries = 0;
+  let answer: PretranslateAnswer;
+  let pov: ReturnType<typeof verifyPov>;
 
-  const pov = verifyPov(answer.pov, args.entries, hits.characters);
+  for (let attempt = 1; ; attempt++) {
+    const result = await deps.model.generate({
+      system: deps.systemPrompt,
+      messages: [...messages],
+      output: { type: "json", schema: pretranslateSchema },
+      ...(args.signal && { signal: args.signal }),
+      meta: callMeta("pretranslate", args),
+    });
+    usage.inputTokens += result.usage.inputTokens;
+    usage.outputTokens += result.usage.outputTokens;
+    if (result.usage.cachedInputTokens !== undefined) {
+      usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + result.usage.cachedInputTokens;
+    }
+    answer = pretranslateSchema.parse(result.object);
+    pov = verifyPov(answer.pov, args.entries, hits.characters);
+    povRejected.push(...pov.rejected.map((r) => ({ ...r, attempt })));
+    if (pov.segments.length > 0 || attempt >= MAX_POV_ATTEMPTS) break;
+
+    retries++;
+    messages.push(
+      { role: "assistant", content: result.text || JSON.stringify(answer) },
+      { role: "user", content: buildPovFeedback(pov.rejected, answer.pov.length === 0) },
+    );
+  }
+
+  // 重問後仍是空的：有前一個大塊的視角就沿用，否則保持空的（不憑空猜人稱）
+  const segments = pov.segments;
+  const povNotes = pov.notes;
+  const firstLine = firstTextLine(args.entries);
+  if (segments.length === 0 && args.previousPov && firstLine !== undefined) {
+    segments.push({ ...args.previousPov, start: firstLine });
+    povNotes.push({ start: firstLine, carriedOver: true });
+  }
+
   const terms = verifyTempTerms(
     answer.tempTerms,
     itemsText(args.chapterItems),
@@ -305,11 +374,12 @@ export async function analyzeChunk(
     new Set(args.previousTempTerms ?? []),
   );
   return {
-    segments: pov.segments,
-    povRejected: pov.rejected,
-    povNotes: pov.notes,
+    segments,
+    povRejected,
+    povNotes,
     tempTerms: terms.accepted,
     tempTermsRejected: terms.rejected,
-    usage: result.usage,
+    retries,
+    usage,
   };
 }

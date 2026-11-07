@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { STAGES, type Stage } from "../../core/glossary";
+import { type AnyStage, isAnyStage } from "../../core/stages";
 import { isSafeId } from "../../core/novel";
 import { NovelStoreError } from "../../ports/novel-store";
 import type { ReportStore, StageRecord } from "../../ports/report-store";
@@ -21,10 +21,10 @@ function isNotFound(error: unknown): boolean {
 export function createFsReportStore(rootDir: string): ReportStore {
   const root = path.resolve(rootDir);
 
-  async function locate(novelId: string, chapterId: string, stage: Stage): Promise<string> {
+  async function locate(novelId: string, chapterId: string, stage: AnyStage): Promise<string> {
     if (!isSafeId(novelId)) throw new NovelStoreError(`novelId 不合法: ${novelId}`, "unsafe-path");
     if (!isSafeId(chapterId)) throw new NovelStoreError(`chapterId 不合法: ${chapterId}`, "unsafe-path");
-    if (!STAGES.includes(stage)) throw new NovelStoreError(`階段不合法: ${stage}`, "unsafe-path");
+    if (!isAnyStage(stage)) throw new NovelStoreError(`階段不合法: ${stage}`, "unsafe-path");
     const dir = path.join(root, novelId);
     try {
       await stat(path.join(dir, MANIFEST_FILE));

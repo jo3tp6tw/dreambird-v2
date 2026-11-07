@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFsAnalysisStore } from "../adapters/analysis-store/fs";
 import { createFsGlossaryStore } from "../adapters/glossary-store/fs";
 import { createFsNovelStore } from "../adapters/novel-store/fs";
 import { createFsReportStore } from "../adapters/report-store/fs";
@@ -26,7 +27,8 @@ function appWith(handler: Parameters<typeof createHandlerModel>[0] = scriptedHan
     novels: createFsNovelStore(root),
     glossaries: createFsGlossaryStore(root),
     reports: createFsReportStore(root),
-    steps: { extract: step, classify: step, merge: step, translate: step },
+    steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+    analyses: createFsAnalysisStore(root),
   });
   return { app, model };
 }
@@ -44,6 +46,50 @@ describe("基本", () => {
     const res = await app.request("/nope");
     expect(res.status).toBe(404);
     expect((await res.json()).error.code).toBe("not_found");
+  });
+});
+
+describe("翻譯端點", () => {
+  it("詞表沒完成時 409；完成後翻譯，可以讀回譯文、分析檔、單獨階段的報告", async () => {
+    const { app } = appWith((input) => {
+      const step = input.meta?.step;
+      const user = input.messages[0]?.content ?? "";
+      if (step === "pretranslate") return { pov: [], tempTerms: [] };
+      if (step === "translate-text") {
+        const lines = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `譯${m[1]}` }));
+        return { lines, terms: [] };
+      }
+      if (step === "translate-title") {
+        const titles = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `標題${m[1]}` }));
+        return { titles };
+      }
+      return scriptedHandler(input);
+    });
+    const translate = "/novels/novel-a/chapters/c1/translate";
+
+    const early = await app.request(translate, post());
+    expect(early.status).toBe(409);
+    expect((await early.json()).error.code).toBe("glossary_not_done");
+    expect((await app.request("/novels/novel-a/chapters/c1/analysis")).status).toBe(404);
+    expect((await app.request("/novels/novel-a/chapters/c1/translation")).status).toBe(404);
+
+    await app.request(url(), post());
+    const res = await app.request(translate, post());
+    expect(res.status).toBe(200);
+    expect((await res.json()).translateText.totalChunks).toBe(1);
+
+    const translation = await (await app.request("/novels/novel-a/chapters/c1/translation")).json();
+    expect(translation.items).toEqual([{ title: "標題0" }, { paragraph: "譯1" }, { skip: "***" }, { paragraph: "譯3" }]);
+    const analysis = await (await app.request("/novels/novel-a/chapters/c1/analysis")).json();
+    expect(analysis.translate.chunksDone).toBe(1);
+    expect((await app.request("/novels/novel-a/chapters/c1/stages/translate-text")).status).toBe(200);
+    expect((await app.request("/novels/novel-a/chapters/c1/stages/translate-title")).status).toBe(200);
+
+    // 重設翻譯正文會連同標題一起重設
+    const reset = await app.request("/novels/novel-a/chapters/c1/stages/translate-text", { method: "DELETE" });
+    expect(await reset.json()).toEqual({ novelId: "novel-a", chapterId: "c1", reset: "translate-text", stages: ["pretranslate"] });
+    const rerun = await app.request("/novels/novel-a/chapters/c1/stages/translate-text", post());
+    expect(rerun.status).toBe(200);
   });
 });
 
@@ -128,7 +174,8 @@ describe("POST 處理一章", () => {
     const app = createApp({
       novels: createFsNovelStore(root),
       glossaries: createFsGlossaryStore(root),
-      steps: { extract: step, classify: step, merge: step, translate: step },
+      steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+    analyses: createFsAnalysisStore(root),
     });
 
     const first = app.request(url(), post());
@@ -206,6 +253,9 @@ describe("單獨管理每個階段", () => {
       { stage: "classify", completed: false, hasReport: false },
       { stage: "merge", completed: false, hasReport: false },
       { stage: "translate", completed: false, hasReport: false },
+      { stage: "pretranslate", completed: false, hasReport: false },
+      { stage: "translate-text", completed: false, hasReport: false },
+      { stage: "translate-title", completed: false, hasReport: false },
     ]);
 
     const record = await (await app.request(stageUrl("extract"))).json();
@@ -266,7 +316,8 @@ describe("單獨管理每個階段", () => {
         append: async (_n, c, e) => void traces.set(`${c}/${e.stage}`, [...(traces.get(`${c}/${e.stage}`) ?? []), e]),
         read: async (_n, c, s) => (traces.get(`${c}/${s}`) ?? []) as never,
       },
-      steps: { extract: step, classify: step, merge: step, translate: step },
+      steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+    analyses: createFsAnalysisStore(root),
     });
     traces.set("c1/extract", [{ stage: "extract", request: { messages: [] } }]);
 

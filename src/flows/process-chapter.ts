@@ -24,6 +24,7 @@ import {
   stagesBefore,
 } from "../core/glossary";
 import { locateChapter } from "../core/novel";
+import type { AnyStage } from "../core/stages";
 import { type PassageSource, collectPassages } from "../core/passages";
 import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
@@ -60,7 +61,8 @@ export type PipelineErrorKind =
   | "already-done" // 這一章（或這個階段）已經完成
   | "stage-order" // 這個階段之前的階段還沒完成
   | "later-stages-done" // 要重跑的階段之後的階段已經完成（要先重設）
-  | "later-chapters-processed"; // 之後的章節已經開始處理，不能再動這一章
+  | "later-chapters-processed" // 之後的章節已經開始處理，不能再動這一章
+  | "glossary-not-done"; // 這一章的詞表流程（一到四）還沒完成，不能翻譯
 
 export class PipelineError extends Error {
   constructor(
@@ -74,7 +76,7 @@ export class PipelineError extends Error {
 
 export class StageFailedError extends Error {
   constructor(
-    readonly stage: Stage,
+    readonly stage: AnyStage,
     readonly unit: { index: number; total: number } | undefined,
     cause: unknown,
   ) {

@@ -44,7 +44,23 @@ const responseSchema = z
         z
           .object({
             finish_reason: z.string().nullable().optional(),
-            message: z.object({ content: z.string().nullable().optional() }).passthrough().optional(),
+            message: z
+              .object({
+                content: z.string().nullable().optional(),
+                /** 模型的思考過程（有開 reasoning 且供應商有回傳才有） */
+                reasoning: z.string().nullable().optional(),
+                /** 結構化的思考內容；有的模型只給摘要或加密內容 */
+                reasoning_details: z
+                  .array(
+                    z
+                      .object({ type: z.string().optional(), text: z.string().nullable().optional(), summary: z.string().nullable().optional() })
+                      .passthrough(),
+                  )
+                  .nullable()
+                  .optional(),
+              })
+              .passthrough()
+              .optional(),
             error: rawErrorSchema.optional(),
           })
           .passthrough(),
@@ -251,8 +267,14 @@ function toResult(
 
   const text = choice.message?.content ?? "";
   const cached = data.usage?.prompt_tokens_details?.cached_tokens;
+  const details = (choice.message?.reasoning_details ?? [])
+    .map((d) => d.text ?? d.summary ?? "")
+    .filter((t) => t !== "")
+    .join("\n");
+  const reasoning = choice.message?.reasoning || details;
   const result: GenerateResult = {
     text,
+    ...(reasoning && { reasoning }),
     usage: {
       inputTokens: data.usage?.prompt_tokens ?? 0,
       outputTokens: data.usage?.completion_tokens ?? 0,

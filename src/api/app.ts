@@ -2,7 +2,15 @@ import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import type { ChunkLimits } from "../core/chunk";
-import { STAGES, type Stage } from "../core/glossary";
+import { ALL_STAGES, type AnyStage, isAnyStage, isTranslationStage } from "../core/stages";
+import {
+  type TranslationDeps,
+  processTranslation,
+  resetTranslationStage,
+  runTranslationStage,
+  translationStatus,
+} from "../flows/translate-chapter";
+import type { AnalysisStore } from "../ports/analysis-store";
 import {
   type PipelineDeps,
   PipelineError,
@@ -25,7 +33,9 @@ export interface ApiDeps {
   reports?: ReportStore;
   /** 有的話，可以查看每次呼叫模型的送出內容與回應 */
   traces?: TraceStore;
-  steps: PipelineDeps["steps"];
+  /** 每章的分析檔（翻譯流程用） */
+  analyses: AnalysisStore;
+  steps: PipelineDeps["steps"] & TranslationDeps["steps"];
   /** 大小塊上限的預設值；請求可以覆寫 */
   limits?: Partial<ChunkLimits>;
 }
@@ -50,6 +60,7 @@ const PIPELINE_CODES: Record<PipelineErrorKind, string> = {
   "stage-order": "stage_order",
   "later-stages-done": "later_stages_done",
   "later-chapters-processed": "later_chapters_processed",
+  "glossary-not-done": "glossary_not_done",
 };
 
 async function readOptionalJson(request: Request): Promise<unknown> {
@@ -71,11 +82,11 @@ function parseBody<T extends z.ZodTypeAny>(schema: T, value: unknown): z.infer<T
   return parsed.data;
 }
 
-function parseStage(value: string): Stage {
-  if (!(STAGES as readonly string[]).includes(value)) {
-    throw new BadRequest(`沒有這個階段：${value}（可用：${STAGES.join("、")}）`);
+function parseStage(value: string): AnyStage {
+  if (!isAnyStage(value)) {
+    throw new BadRequest(`沒有這個階段：${value}（可用：${ALL_STAGES.join("、")}）`);
   }
-  return value as Stage;
+  return value;
 }
 
 /** 把任何錯誤轉成 HTTP 回應（狀態碼與穩定的錯誤代碼）。 */
@@ -139,6 +150,15 @@ export function createApp(deps: ApiDeps): Hono {
     limits: { ...deps.limits, ...stripUndefined(limits ?? {}) },
   });
 
+  const translation = (limits?: Partial<ChunkLimits>): TranslationDeps => ({
+    novels: deps.novels,
+    glossaries: deps.glossaries,
+    analyses: deps.analyses,
+    steps: deps.steps,
+    ...(deps.reports && { reports: deps.reports }),
+    limits: { ...deps.limits, ...stripUndefined(limits ?? {}) },
+  });
+
   /** 同一本小說同時只跑一個；已經有在跑時回 409 busy。 */
   async function exclusive<T>(novelId: string, work: () => Promise<T>): Promise<T | "busy"> {
     if (running.has(novelId)) return "busy";
@@ -164,16 +184,48 @@ export function createApp(deps: ApiDeps): Hono {
   app.post("/novels/:novelId/chapters/:chapterId/process", async (c) => {
     const { novelId, chapterId } = c.req.param();
     const body = parseBody(processBodySchema, await readOptionalJson(c.req.raw));
-    const result = await exclusive(novelId, () =>
+    const result = await exclusive<unknown>(novelId, () =>
       processChapter(pipeline(body), { novelId, chapterId, signal: c.req.raw.signal }),
     );
     return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
   });
 
+  // ---- 翻譯：把還沒完成的翻譯階段依序跑完（翻譯沒完成時從斷掉的小塊繼續） ----
+  app.post("/novels/:novelId/chapters/:chapterId/translate", async (c) => {
+    const { novelId, chapterId } = c.req.param();
+    const body = parseBody(processBodySchema, await readOptionalJson(c.req.raw));
+    const result = await exclusive<unknown>(novelId, () =>
+      processTranslation(translation(body), { novelId, chapterId, signal: c.req.raw.signal }),
+    );
+    return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
+  });
+
+  app.get("/novels/:novelId/chapters/:chapterId/translation", async (c) => {
+    const { novelId, chapterId } = c.req.param();
+    const items = await deps.novels.getTranslation(novelId, chapterId);
+    if (!items) {
+      return c.json<ErrorBody>({ error: { code: "not_found", message: `第 ${chapterId} 章還沒有譯文` } }, 404);
+    }
+    return c.json({ novelId, chapterId, items });
+  });
+
+  /** 分析檔：視角、暫時術語、翻譯進度與章節術語 */
+  app.get("/novels/:novelId/chapters/:chapterId/analysis", async (c) => {
+    const { novelId, chapterId } = c.req.param();
+    const analysis = await deps.analyses.get(novelId, chapterId);
+    if (!analysis) {
+      return c.json<ErrorBody>({ error: { code: "not_found", message: `第 ${chapterId} 章還沒有分析檔` } }, 404);
+    }
+    return c.json(analysis);
+  });
+
   // ---- 單獨管理每個階段 ----
   app.get("/novels/:novelId/chapters/:chapterId/stages", async (c) => {
     const { novelId, chapterId } = c.req.param();
-    const stages = await stageStatus(pipeline(), { novelId, chapterId });
+    const stages = [
+      ...(await stageStatus(pipeline(), { novelId, chapterId })),
+      ...(await translationStatus(translation(), { novelId, chapterId })),
+    ];
     return c.json({ novelId, chapterId, stages });
   });
 
@@ -199,8 +251,11 @@ export function createApp(deps: ApiDeps): Hono {
     const { novelId, chapterId } = c.req.param();
     const stage = parseStage(c.req.param("stage"));
     const { rerun, ...limits } = parseBody(stageBodySchema, await readOptionalJson(c.req.raw));
-    const result = await exclusive(novelId, () =>
-      runStage(pipeline(limits), { novelId, chapterId, stage, ...(rerun !== undefined && { rerun }), signal: c.req.raw.signal }),
+    const args = { novelId, chapterId, ...(rerun !== undefined && { rerun }), signal: c.req.raw.signal };
+    const result = await exclusive<unknown>(novelId, () =>
+      isTranslationStage(stage)
+        ? runTranslationStage(translation(limits), { ...args, stage })
+        : runStage(pipeline(limits), { ...args, stage }),
     );
     return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
   });
@@ -208,7 +263,11 @@ export function createApp(deps: ApiDeps): Hono {
   app.delete("/novels/:novelId/chapters/:chapterId/stages/:stage", async (c) => {
     const { novelId, chapterId } = c.req.param();
     const stage = parseStage(c.req.param("stage"));
-    const result = await exclusive(novelId, () => resetStage(pipeline(), { novelId, chapterId, stage }));
+    const result = await exclusive<{ stages: AnyStage[] }>(novelId, () =>
+      isTranslationStage(stage)
+        ? resetTranslationStage(translation(), { novelId, chapterId, stage })
+        : resetStage(pipeline(), { novelId, chapterId, stage }),
+    );
     return result === "busy" ? c.json(busy(novelId), 409) : c.json({ novelId, chapterId, reset: stage, ...result });
   });
 

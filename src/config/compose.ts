@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Hono } from "hono";
+import { createFsAnalysisStore } from "../adapters/analysis-store/fs";
 import { createFsGlossaryStore } from "../adapters/glossary-store/fs";
 import { createOpenRouterAdapter } from "../adapters/llm/openrouter";
 import { createPolyStrataAdapter } from "../adapters/llm/polystrata";
@@ -12,6 +13,7 @@ import { bindModel } from "../core/llm/bind";
 import { compose, withRetry, withTimeout } from "../core/llm/middleware";
 import { withTrace } from "../core/llm/trace";
 import type { PipelineDeps } from "../flows/process-chapter";
+import type { TranslationDeps } from "../flows/translate-chapter";
 import type { LlmAdapter, LlmModel } from "../ports/llm";
 import type { TraceStore } from "../ports/trace-store";
 import { loadPrompt } from "../prompts/load";
@@ -108,16 +110,20 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     };
   };
 
-  const steps: PipelineDeps["steps"] = {
+  const steps: PipelineDeps["steps"] & TranslationDeps["steps"] = {
     extract: await stepDeps("extract"),
     classify: await stepDeps("classify"),
     merge: await stepDeps("merge"),
     translate: await stepDeps("translate"),
+    pretranslate: await stepDeps("pretranslate"),
+    translateText: await stepDeps("translate-text"),
+    translateTitle: await stepDeps("translate-title"),
   };
 
   return createApp({
     novels: createFsNovelStore(novelsDir),
     glossaries: createFsGlossaryStore(novelsDir),
+    analyses: createFsAnalysisStore(novelsDir),
     reports: createFsReportStore(novelsDir),
     traces,
     steps,

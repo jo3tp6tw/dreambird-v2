@@ -15,7 +15,7 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | 環境變數 | 預設 | 說明 |
 |---|---|---|
 | `OPENROUTER_API_KEY` | （必填） | |
-| `OPENROUTER_MODEL` | （必填） | 四個流程使用的模型 |
+| `OPENROUTER_MODEL` | （必填） | 所有流程使用的模型 |
 | `OPENROUTER_BASE_URL` | OpenRouter 官方 | |
 | `OPENROUTER_REFERER`、`OPENROUTER_TITLE` | 無 | 選填的歸因標頭 |
 | `EXTRACT_MAX_TOKENS` | 32768 | 單次回應上限（含 reasoning；profile 的 reasoning 為 high，額度要給足） |
@@ -32,8 +32,11 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | `GET /health` | 存活檢查 |
 | `GET /novels/:novelId/glossary` | 讀取詞表；還沒有則回空詞表 |
 | `POST /novels/:novelId/chapters/:chapterId/process` | 對該章節把還沒完成的階段依序跑完（提取、分類、合併與定性別、譯名；同步，跑完才回應） |
-| `GET /novels/:novelId/chapters/:chapterId/stages` | 四個階段各自是否完成、有沒有存下報告 |
-| `GET /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨查看某個階段的報告（`extract`、`classify`、`merge`、`translate`） |
+| `POST /novels/:novelId/chapters/:chapterId/translate` | 翻譯（文檔 05）：把還沒完成的翻譯前分析、翻譯正文、翻譯標題依序跑完；翻譯沒完成時從斷掉的小塊繼續。這一章的詞表流程要先完成（否則 `glossary_not_done`）；標題翻譯要求前一章的標題已翻譯（否則 `previous_not_done`） |
+| `GET /novels/:novelId/chapters/:chapterId/translation` | 讀取譯文；還沒有則 404 |
+| `GET /novels/:novelId/chapters/:chapterId/analysis` | 讀取分析檔：視角、暫時術語、翻譯進度與章節術語；還沒有則 404 |
+| `GET /novels/:novelId/chapters/:chapterId/stages` | 七個階段（詞表四個、翻譯三個）各自是否完成、有沒有存下報告；翻譯進行中附已完成的小塊數 |
+| `GET /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨查看某個階段的報告（`extract`、`classify`、`merge`、`translate`、`pretranslate`、`translate-text`、`translate-title`） |
 | `GET /novels/:novelId/chapters/:chapterId/stages/:stage/trace` | 這個階段每一次呼叫模型的紀錄：送出的 system 與 messages、使用的設定、回應或錯誤 |
 | `POST /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨執行某個階段；已完成的要重跑時帶 `{ "rerun": true }` |
 | `DELETE /novels/:novelId/chapters/:chapterId/stages/:stage` | 重設：把這個階段和之後的階段改回未完成 |
@@ -73,9 +76,12 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
   "extract":   { "model": "provider/model-a", "maxTokens": 64000, "reasoning": { "effort": "medium" } },
   "classify":  { "promptVariant": "claude" },
   "merge":     { "timeoutMs": 900000, "retry": { "maxAttempts": 5, "baseDelayMs": 1000, "maxDelayMs": 30000 } },
-  "translate": { "temperature": 0.7, "reasoning": null }
+  "translate": { "temperature": 0.7, "reasoning": null },
+  "translate-text": { "maxTokens": 64000 }
 }
 ```
+
+步驟名稱：`extract`、`classify`、`merge`、`translate`、`pretranslate`、`translate-text`、`translate-title`。
 
 可用欄位：`model`、`promptVariant`、`timeoutMs`、`retry`、`maxTokens`、`temperature`、`reasoning`（`null` = 不送）、`provider`（OpenRouter 的供應商路由偏好）。未知的步驟或欄位、不合法的值，啟動時就失敗並說明原因。
 
@@ -103,7 +109,7 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | 504 | `llm_timeout` | 超過逾時 |
 | 500 | `internal_error` | 未預期錯誤，不回傳細節 |
 
-流程中途失敗時，`stage`（`extract`／`classify`／`merge`／`translate`）指出是哪個階段，`unit`／`totalUnits` 指出是該階段的第幾個單位；已完成的階段已經存進詞表，重跑會從失敗的階段繼續。
+流程中途失敗時，`stage`（`extract`／`classify`／`merge`／`translate`／`pretranslate`／`translate-text`／`translate-title`）指出是哪個階段，`unit`／`totalUnits` 指出是該階段的第幾個單位；已完成的階段已經存進詞表，重跑會從失敗的階段繼續。
 
 ## 4. 組裝層
 

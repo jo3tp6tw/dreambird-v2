@@ -1,4 +1,4 @@
-import { type ChapterItem, itemType } from "./chapter";
+import { type ChapterItem, type TranslationItem, itemType } from "./chapter";
 
 export class AlignmentError extends Error {
   constructor(
@@ -15,7 +15,7 @@ export class AlignmentError extends Error {
  * 檢查譯文與原文一一對應：
  * 長度相同，且每個位置的類型（key）相同。skip 的內容不檢查。
  */
-export function assertAligned(source: ChapterItem[], translation: ChapterItem[]): void {
+export function assertAligned(source: readonly ChapterItem[], translation: readonly TranslationItem[]): void {
   if (source.length !== translation.length) {
     throw new AlignmentError(
       `譯文長度 ${translation.length} 與原文長度 ${source.length} 不同`,

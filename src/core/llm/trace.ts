@@ -1,4 +1,4 @@
-import { STAGES, type Stage } from "../glossary";
+import { type AnyStage, isAnyStage } from "../stages";
 import { type GenerateResult, type LlmInput, LlmError } from "../../ports/llm";
 import type { TraceEntry } from "../../ports/trace-store";
 import type { Middleware } from "./middleware";
@@ -16,16 +16,16 @@ export interface TraceProfile {
 }
 
 /** 從呼叫的情境取出要記到哪裡；情境不完整就不記錄。 */
-function targetOf(input: LlmInput): { novelId: string; chapterId: string; stage: Stage; runId: string; unit?: { index: number; total: number } } | undefined {
+function targetOf(input: LlmInput): { novelId: string; chapterId: string; stage: AnyStage; runId: string; unit?: { index: number; total: number } } | undefined {
   const c = input.meta?.context;
   if (!c) return undefined;
   const { novelId, chapterId, stage, runId, unitIndex, unitTotal } = c;
   if (typeof novelId !== "string" || typeof chapterId !== "string" || typeof runId !== "string") return undefined;
-  if (typeof stage !== "string" || !(STAGES as readonly string[]).includes(stage)) return undefined;
+  if (typeof stage !== "string" || !isAnyStage(stage)) return undefined;
   return {
     novelId,
     chapterId,
-    stage: stage as Stage,
+    stage,
     runId,
     ...(typeof unitIndex === "number" && typeof unitTotal === "number" && { unit: { index: unitIndex, total: unitTotal } }),
   };

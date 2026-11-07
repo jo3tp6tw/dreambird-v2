@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ZodError } from "zod";
-import { type ChapterItem, parseChapter } from "../../core/chapter";
+import { type ChapterItem, type TranslationItem, parseChapter, parseTranslation } from "../../core/chapter";
 import {
   isSafeId,
   locateChapter,
@@ -68,7 +68,7 @@ function parseWith<T>(what: string, where: string, parse: () => T): T {
   }
 }
 
-function checkAligned(source: ChapterItem[], translation: ChapterItem[], where: string): void {
+function checkAligned(source: ChapterItem[], translation: TranslationItem[], where: string): void {
   try {
     assertAligned(source, translation);
   } catch (error) {
@@ -138,9 +138,10 @@ export function createFsNovelStore(rootDir: string): NovelStore {
       const source = await readChapter(resolveInside(dir, position.chapter.file), "原文章節檔");
       const file = resolveInside(dir, translationFile(position.chapter.file));
 
-      let translation: ChapterItem[];
+      let translation: TranslationItem[];
       try {
-        translation = await readChapter(file, "譯文檔");
+        const json = await readJson(file, "譯文檔");
+        translation = parseWith("譯文檔", file, () => parseTranslation(json));
       } catch (error) {
         if (error instanceof NovelStoreError && error.kind === "not-found") return undefined;
         throw error;
@@ -153,7 +154,7 @@ export function createFsNovelStore(rootDir: string): NovelStore {
     async saveTranslation(novelId, chapterId, items) {
       const { dir, position } = await locate(novelId, chapterId);
       const source = await readChapter(resolveInside(dir, position.chapter.file), "原文章節檔");
-      const translation = parseWith("譯文", "待儲存的譯文", () => parseChapter(items));
+      const translation = parseWith("譯文", "待儲存的譯文", () => parseTranslation(items));
       checkAligned(source, translation, "待儲存的譯文");
 
       const target = resolveInside(dir, translationFile(position.chapter.file));

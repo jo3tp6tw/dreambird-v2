@@ -192,6 +192,27 @@ describe("generate", () => {
     expect(result.usage).toEqual({ inputTokens: 1, outputTokens: 1 });
   });
 
+  it("思考過程：優先用 message.reasoning，沒有就用 reasoning_details 的文字或摘要", async () => {
+    const reply = (message: Record<string, unknown>) =>
+      modelWith(
+        fakeFetch({ body: { choices: [{ finish_reason: "stop", message: { content: "x", ...message } }], usage: {} } }),
+      ).generate(input);
+    expect((await reply({ reasoning: "想了一下" })).reasoning).toBe("想了一下");
+    expect(
+      (
+        await reply({
+          reasoning: null,
+          reasoning_details: [
+            { type: "reasoning.summary", summary: "摘要" },
+            { type: "reasoning.text", text: "內容" },
+            { type: "reasoning.encrypted", data: "xxx" },
+          ],
+        })
+      ).reasoning,
+    ).toBe("摘要\n內容");
+    expect((await reply({})).reasoning).toBeUndefined();
+  });
+
   it("結構化輸出：驗證後放進 object", async () => {
     const schema = z.object({ terms: z.array(z.string()) });
     const model = modelWith(fakeFetch({ body: ok('{"terms":["魔導具"]}') }));

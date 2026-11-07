@@ -25,6 +25,9 @@ export const FLOW_PROFILES = {
   classify: "classify-characters",
   merge: "merge-characters",
   translate: "translate-words",
+  pretranslate: "pretranslate",
+  "translate-text": "translate-text",
+  "translate-title": "translate-title",
 } as const;
 
 export type FlowStep = keyof typeof FLOW_PROFILES;
@@ -105,6 +108,9 @@ export const profileOverridesSchema = z
     classify: stepOverrideSchema.optional(),
     merge: stepOverrideSchema.optional(),
     translate: stepOverrideSchema.optional(),
+    pretranslate: stepOverrideSchema.optional(),
+    "translate-text": stepOverrideSchema.optional(),
+    "translate-title": stepOverrideSchema.optional(),
   })
   .strict();
 

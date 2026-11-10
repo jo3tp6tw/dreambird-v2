@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ChapterItem } from "../core/chapter";
-import { type Glossary, type Word, allWords, findCharacter } from "../core/glossary";
+import { type Character, type Glossary, type Word, allWords, findCharacter } from "../core/glossary";
 import { DEFAULT_REFERENCES, type ReferenceStrategy, chunkTermsFor, relatedFor } from "../core/references";
 import { itemsText, textLines } from "../core/text";
 import type { Usage } from "../ports/llm";
@@ -28,6 +28,12 @@ export function wordsToTranslate(glossary: Glossary, items: readonly ChapterItem
 
 export function genderLabel(g: "male" | "female" | "unknown"): string {
   return g === "male" ? "男（推測）" : g === "female" ? "女（推測）" : "不明";
+}
+
+/** 性別加上衝突判斷的說明（例如「第 3 章起是女性」），沒有判斷過就只有性別 */
+export function describeGender(character: Pick<Character, "gender" | "genderJudgment">): string {
+  const note = character.genderJudgment?.note;
+  return note ? `${genderLabel(character.gender)}；${note}` : genderLabel(character.gender);
 }
 
 export interface WordEntry {

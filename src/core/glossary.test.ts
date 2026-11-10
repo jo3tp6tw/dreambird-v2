@@ -4,6 +4,7 @@ import {
   addExtraction,
   addGenderVote,
   allWords,
+  applyGenderJudgment,
   candidateGroups,
   completedStages,
   computeGender,
@@ -12,6 +13,7 @@ import {
   isChapterDone,
   markStage,
   mergeCharacters,
+  needsGenderJudgment,
   parseGlossary,
   relatedTranslated,
   setTranslation,
@@ -239,5 +241,39 @@ describe("進度", () => {
     g = markStage(markStage(g, "1", "classify"), "1", "merge");
     expect(isChapterDone(g, "1")).toBe(true);
     expect(isChapterDone(g, "2")).toBe(false);
+  });
+});
+
+describe("性別衝突的判斷", () => {
+  const conflicted = () => {
+    let g = sample();
+    g = addGenderVote(g, "p1", "male", { chapter: "1", quote: "그는 웃었다." });
+    g = addGenderVote(g, "p1", "female", { chapter: "3", quote: "그녀는 웃었다." });
+    return g;
+  };
+
+  it("票數男女都有、還沒判斷過的角色才需要判斷", () => {
+    expect(needsGenderJudgment(sample().characters[0]!)).toBe(false);
+    expect(needsGenderJudgment(conflicted().characters[0]!)).toBe(true);
+  });
+
+  it("判斷之後用判斷的性別，並記下當時的票數；之後票數變了要重新判斷", () => {
+    const judged = applyGenderJudgment(conflicted(), "p1", { gender: "female", note: "第 3 章起是女性" });
+    const c = judged.characters[0]!;
+    expect(c.gender).toBe("female");
+    expect(c.genderJudgment).toEqual({ gender: "female", note: "第 3 章起是女性", votes: { male: 1, female: 1 } });
+    expect(needsGenderJudgment(c)).toBe(false);
+    expect(parseGlossary(judged).characters[0]?.genderJudgment?.note).toBe("第 3 章起是女性");
+
+    // 新的一票：在重新判斷之前沿用上次的判斷，但標記為需要重新判斷
+    const more = addGenderVote(judged, "p1", "female", { chapter: "4", quote: "그녀가 말했다." });
+    expect(more.characters[0]?.gender).toBe("female");
+    expect(needsGenderJudgment(more.characters[0]!)).toBe(true);
+  });
+
+  it("票數沒有衝突時不看判斷結果", () => {
+    let g = applyGenderJudgment(conflicted(), "p1", { gender: "female", note: "x" });
+    g = { ...g, characters: g.characters.map((c) => ({ ...c, genderVotes: { male: 2, female: 0 } })) };
+    expect(addGenderVote(g, "p1", "male").characters[0]?.gender).toBe("male");
   });
 });

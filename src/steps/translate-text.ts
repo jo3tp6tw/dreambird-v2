@@ -6,7 +6,7 @@ import { itemsText } from "../core/text";
 import type { Usage } from "../ports/llm";
 import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
 import { describePov, numberedBody } from "./pretranslate";
-import { genderLabel } from "./translate-words";
+import { describeGender } from "./translate-words";
 
 // 流程六：翻譯（文檔 05 §4）。依序翻一個小塊，以段落為單位輸出。
 // 暫時術語第一次被翻出來的譯法成為章節術語，後面的小塊沿用（先翻的先算）。
@@ -69,7 +69,7 @@ export function describeForm(glossary: Glossary, form: string): string {
   const character = findCharacterBySource(glossary, form);
   if (!character) return form;
   const translation = character.forms.find((f) => f.source === form)?.translation;
-  const parts = [translation ? `譯名：${translation}` : "尚無譯名", `性別：${genderLabel(character.gender)}`];
+  const parts = [translation ? `譯名：${translation}` : "尚無譯名", `性別：${describeGender(character)}`];
   return `${form}（${parts.join("，")}）`;
 }
 
@@ -122,7 +122,7 @@ export function glossarySection(glossary: Glossary, text: string): string | unde
           return `${source}→${translation ?? "（尚無譯名）"}`;
         })
         .join("、");
-      return `人名：${forms}（性別：${genderLabel(character.gender)}）`;
+      return `人名：${forms}（性別：${describeGender(character)}）`;
     }),
     ...hits.terms.map((t) => `術語：${t.source}→${t.translation ?? "（尚無譯名）"}`),
   ];

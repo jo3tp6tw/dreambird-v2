@@ -38,6 +38,18 @@ const characterSchema = z
           .strict(),
       )
       .default([]),
+    /**
+     * 票數男女都有時，由一次額外的判斷決定性別（例如角色中途變性、或合併時把別人併進來）。
+     * votes 是判斷當時的票數；票數變了就要重新判斷。
+     */
+    genderJudgment: z
+      .object({
+        gender: genderSchema,
+        note: z.string(),
+        votes: z.object({ male: z.number().int().min(0), female: z.number().int().min(0) }).strict(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -111,6 +123,34 @@ export function computeGender(votes: { male: number; female: number }): Gender {
   if (votes.male > 0 && votes.female === 0) return "male";
   if (votes.female > 0 && votes.male === 0) return "female";
   return "unknown";
+}
+
+/** 票數男女都有，代表證據互相衝突 */
+export function hasGenderConflict(character: Pick<Character, "genderVotes">): boolean {
+  return character.genderVotes.male > 0 && character.genderVotes.female > 0;
+}
+
+/** 角色的性別：票數一致就照票數；衝突時用額外判斷的結果（還沒判斷就是不明）。 */
+export function resolveGender(character: Pick<Character, "genderVotes" | "genderJudgment">): Gender {
+  if (hasGenderConflict(character) && character.genderJudgment) return character.genderJudgment.gender;
+  return computeGender(character.genderVotes);
+}
+
+/** 票數衝突，而且還沒判斷過、或判斷之後票數又變了 */
+export function needsGenderJudgment(character: Character): boolean {
+  if (!hasGenderConflict(character)) return false;
+  const judged = character.genderJudgment?.votes;
+  return !judged || judged.male !== character.genderVotes.male || judged.female !== character.genderVotes.female;
+}
+
+/** 記下性別判斷的結果 */
+export function applyGenderJudgment(glossary: Glossary, id: string, judgment: { gender: Gender; note: string }): Glossary {
+  const next = clone(glossary);
+  const character = findCharacter(next, id);
+  if (!character) return glossary;
+  character.genderJudgment = { ...judgment, votes: { ...character.genderVotes } };
+  character.gender = resolveGender(character);
+  return next;
 }
 
 // ---------- 流程一：加入提取的詞 ----------
@@ -216,7 +256,7 @@ export function mergeCharacters(
       if (!duplicate) target.genderEvidence.push(evidence);
     }
   }
-  target.gender = computeGender(target.genderVotes);
+  target.gender = resolveGender(target);
   const removed = new Set(others.map((o) => o.id));
   next.characters = next.characters.filter((c) => !removed.has(c.id));
   return { glossary: next, merged: target.id };
@@ -243,7 +283,7 @@ export function addGenderVote(
     character.genderEvidence.push({ chapter: evidence.chapter, gender, quote });
   }
   character.genderVotes[gender] += 1;
-  character.gender = computeGender(character.genderVotes);
+  character.gender = resolveGender(character);
   return next;
 }
 

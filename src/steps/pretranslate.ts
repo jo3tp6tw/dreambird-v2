@@ -5,7 +5,7 @@ import type { IndexedItem } from "../core/chunk";
 import { type Character, type Glossary, findHits, hasSource } from "../core/glossary";
 import { itemsText, quoteIn } from "../core/text";
 import type { Message, Usage } from "../ports/llm";
-import { genderLabel } from "./translate-words";
+import { describeGender } from "./translate-words";
 import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
 
 // 流程五：翻譯前分析（文檔 05 §3）。讀一個大塊（通常就是整章），
@@ -111,7 +111,7 @@ export function buildPretranslateMessage(args: {
   const characters =
     args.present.length > 0
       ? args.present
-          .map(({ character, presentForms }) => `[${character.id}] ${presentForms.join("、")}（性別：${genderLabel(character.gender)}）`)
+          .map(({ character, presentForms }) => `[${character.id}] ${presentForms.join("、")}（性別：${describeGender(character)}）`)
           .join("\n")
       : "（沒有）";
   sections.push(`【這段出現的已知角色】\n${characters}`);
@@ -131,7 +131,7 @@ export function buildPretranslateMessage(args: {
 // ---------- 檢查 ----------
 
 /**
- * 視角：start 必須是這個大塊的文字段落；依據要在那一段裡；角色編號換成那個角色最早的叫法。
+ * 視角：start 必須是這個大塊的文字段落；依據要在那一段裡；角色編號換成那個角色在這個大塊裡最常出現的叫法。
  * 回傳的段落依 start 排序，第一段從大塊的第一個文字段落開始。
  */
 export function verifyPov(
@@ -145,7 +145,8 @@ export function verifyPov(
     return [];
   });
   const lineIndexes = new Set(lines.map((l) => l.index));
-  const formOf = new Map(present.map(({ character }) => [character.id, character.forms[0]?.source ?? null]));
+  const text = lines.map((l) => l.text).join("\n");
+  const formOf = new Map(present.map(({ character }) => [character.id, usedForm(character.forms.map((f) => f.source), text)]));
 
   const rejected: RejectedPov[] = [];
   const notes: PovNote[] = [];
@@ -190,6 +191,20 @@ export function verifyPov(
     first.start = firstLine;
   }
   return { segments, rejected, notes };
+}
+
+/**
+ * 視角要標成這個大塊裡實際最常出現的叫法，譯者才不會拿一個原文沒有的叫法（例如全名）去稱呼旁白跟著的人。
+ * 長的叫法包含短的（김세린 包含 세린），次數一樣時取長的；大塊裡都沒出現就用最早的叫法。
+ */
+export function usedForm(forms: readonly string[], text: string): string | null {
+  let best: { form: string; count: number } | null = null;
+  for (const form of forms) {
+    const count = form ? text.split(form).length - 1 : 0;
+    if (count === 0) continue;
+    if (!best || count > best.count || (count === best.count && form.length > best.form.length)) best = { form, count };
+  }
+  return best?.form ?? forms[0] ?? null;
 }
 
 /** 相鄰兩段的視角與角色都相同時合併。 */

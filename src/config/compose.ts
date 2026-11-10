@@ -114,6 +114,7 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     extract: await stepDeps("extract"),
     classify: await stepDeps("classify"),
     merge: await stepDeps("merge"),
+    gender: await stepDeps("gender"),
     translate: await stepDeps("translate"),
     pretranslate: await stepDeps("pretranslate"),
     translateText: await stepDeps("translate-text"),

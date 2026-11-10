@@ -10,6 +10,7 @@ import {
   type Stage,
   addExtraction,
   addGenderVote,
+  applyGenderJudgment,
   candidateGroups,
   completedStages,
   findCharacter,
@@ -18,6 +19,7 @@ import {
   isStageDone,
   markStage,
   mergeCharacters,
+  needsGenderJudgment,
   resetStages,
   setTranslation,
   stagesAfter,
@@ -32,6 +34,7 @@ import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import { classifyGroup } from "../steps/classify-characters";
 import { type Dropped, type StepDeps, extractWords } from "../steps/extract-glossary";
+import { judgeGender } from "../steps/judge-gender";
 import { judgeChunk } from "../steps/merge-characters";
 import { translateChunk } from "../steps/translate-words";
 
@@ -43,7 +46,8 @@ export interface PipelineDeps {
   glossaries: GlossaryStore;
   /** 有的話，每個階段完成時把報告存下來，可以事後單獨查看 */
   reports?: ReportStore;
-  steps: { extract: StepDeps; classify: StepDeps; merge: StepDeps; translate: StepDeps };
+  /** gender：性別證據衝突時的額外判斷；沒有提供就不判斷（維持「不明」） */
+  steps: { extract: StepDeps; classify: StepDeps; merge: StepDeps; translate: StepDeps; gender?: StepDeps };
   /** 大小塊的字元數上限；未指定用預設值（文檔 02） */
   limits?: Partial<ChunkLimits>;
   fuzzy?: FuzzyOptions;
@@ -109,6 +113,8 @@ export interface MergeReport {
     genders: { id: string; gender: "male" | "female" }[];
     rejected: { kind: string; ids: string[]; reason: string }[];
   }[];
+  /** 性別證據衝突的角色，額外判斷的結果 */
+  genderJudgments?: { id: string; situation: string; gender: string; note: string }[];
 }
 
 export interface TranslateReport {
@@ -314,6 +320,21 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
       genders,
       rejected: result.rejected.map((r) => ({ kind: r.kind, ids: r.ids, reason: r.reason })),
     });
+  }
+
+  // 性別證據男女都有的角色：多問一次是什麼情況（只在票數變了的時候重新判斷）
+  const conflicted = deps.steps.gender ? ctx.state.glossary.characters.filter(needsGenderJudgment) : [];
+  for (const [index, character] of conflicted.entries()) {
+    const judged = await guard("merge", { index, total: conflicted.length }, () =>
+      judgeGender(deps.steps.gender as StepDeps, {
+        glossary: ctx.state.glossary,
+        character,
+        ...callFor(ctx, "merge", index, conflicted.length),
+      }),
+    );
+    addUsage(ctx.usage, judged.usage);
+    ctx.state.glossary = applyGenderJudgment(ctx.state.glossary, character.id, { gender: judged.gender, note: judged.note });
+    (report.genderJudgments ??= []).push({ id: character.id, situation: judged.situation, gender: judged.gender, note: judged.note });
   }
   return report;
 }

@@ -8,6 +8,7 @@ import {
   buildPretranslateMessage,
   limitTempTerms,
   mergeAdjacent,
+  usedForm,
   verifyPov,
   verifyTempTerms,
 } from "./pretranslate";
@@ -213,5 +214,29 @@ describe("流程五：視角是空的時重問", () => {
     expect(model.calls).toHaveLength(2);
     expect(result?.retries).toBe(1);
     expect(result?.segments).toEqual([]);
+  });
+});
+
+describe("流程五：視角標示用這個大塊實際出現的叫法", () => {
+  it("取大塊裡最常出現的叫法，不是最早的叫法", () => {
+    expect(usedForm(["김세린", "세린"], "세린은 웃었다. 세린이 말했다.")).toBe("세린");
+  });
+
+  it("長的叫法包含短的時，次數一樣取長的", () => {
+    expect(usedForm(["세린", "김세린"], "김세린은 웃었다.")).toBe("김세린");
+  });
+
+  it("大塊裡都沒出現就用最早的叫法", () => {
+    expect(usedForm(["백나현", "나현이"], "도현은 형을 생각했다.")).toBe("백나현");
+  });
+
+  it("verifyPov 的視角標成大塊裡實際的叫法", () => {
+    const chunk: IndexedItem[] = [{ index: 0, item: { paragraph: "나현이는 창밖을 보았다." } }];
+    const result = verifyPov(
+      [{ start: 0, person: "third", viewpoint: "p1", evidence: "나현이는 창밖을 보았다." }],
+      chunk,
+      present,
+    );
+    expect(result.segments).toEqual([{ start: 0, person: "third", viewpoint: "나현이" }]);
   });
 });

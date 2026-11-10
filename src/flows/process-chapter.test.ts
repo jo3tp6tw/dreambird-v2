@@ -68,6 +68,10 @@ describe("一章的完整流程", () => {
 
     // 流程三：性別
     expect(report.merge?.chunks[0]?.genders).toEqual([{ id: "p1", gender: "female" }]);
+    // 性別證據連同前後各一段原文一起記下來（之後性別衝突時判斷要用）
+    expect((await glossaryOnDisk()).characters[0]?.genderEvidence).toEqual([
+      { chapter: "c2", gender: "female", quote: "그녀는 상태창을 닫았다.", before: "마지막으로 백나현. 이쪽은 1학년이었다." },
+    ]);
 
     // 流程四：백나현 的翻譯請求裡帶有同角色 나현이 的譯名
     const translateMessage = calls("translate-words").at(-1)?.messages[0]?.content ?? "";

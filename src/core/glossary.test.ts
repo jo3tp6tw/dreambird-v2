@@ -265,10 +265,39 @@ describe("性別衝突的判斷", () => {
     expect(needsGenderJudgment(c)).toBe(false);
     expect(parseGlossary(judged).characters[0]?.genderJudgment?.note).toBe("第 3 章起是女性");
 
-    // 新的一票：在重新判斷之前沿用上次的判斷，但標記為需要重新判斷
-    const more = addGenderVote(judged, "p1", "female", { chapter: "4", quote: "그녀가 말했다." });
-    expect(more.characters[0]?.gender).toBe("female");
-    expect(needsGenderJudgment(more.characters[0]!)).toBe(true);
+    // 跟目前的判斷一致的新票：不用重判
+    const same = addGenderVote(judged, "p1", "female", { chapter: "4", quote: "그녀가 말했다." });
+    expect(same.characters[0]?.gender).toBe("female");
+    expect(needsGenderJudgment(same.characters[0]!)).toBe(false);
+
+    // 跟目前的判斷矛盾的新票：要重判，重判之前沿用上次的判斷
+    const against = addGenderVote(judged, "p1", "male", { chapter: "5", quote: "그가 말했다." });
+    expect(against.characters[0]?.gender).toBe("female");
+    expect(needsGenderJudgment(against.characters[0]!)).toBe(true);
+  });
+
+  it("判成男性之後只有女性的新票要重判；判成不明時任何新票都要重判", () => {
+    const male = applyGenderJudgment(conflicted(), "p1", { gender: "male", note: "x" });
+    expect(needsGenderJudgment(addGenderVote(male, "p1", "male", { chapter: "4", quote: "그가 갔다." }).characters[0]!)).toBe(false);
+    expect(needsGenderJudgment(addGenderVote(male, "p1", "female", { chapter: "4", quote: "그녀가 갔다." }).characters[0]!)).toBe(true);
+
+    const unknown = applyGenderJudgment(conflicted(), "p1", { gender: "unknown", note: "看不出來" });
+    expect(needsGenderJudgment(unknown.characters[0]!)).toBe(false);
+    expect(needsGenderJudgment(addGenderVote(unknown, "p1", "male", { chapter: "4", quote: "그가 갔다." }).characters[0]!)).toBe(true);
+    expect(needsGenderJudgment(addGenderVote(unknown, "p1", "female", { chapter: "4", quote: "그녀가 갔다." }).characters[0]!)).toBe(true);
+  });
+
+  it("性別證據可以附前後各一段原文，舊格式（沒有前後文）也能讀", () => {
+    const g = addGenderVote(sample(), "p1", "male", { chapter: "2", quote: "그는 웃었다.", before: "앞 문단", after: "뒤 문단" });
+    expect(parseGlossary(g).characters[0]?.genderEvidence[0]).toEqual({
+      chapter: "2",
+      gender: "male",
+      quote: "그는 웃었다.",
+      before: "앞 문단",
+      after: "뒤 문단",
+    });
+    const plain = addGenderVote(sample(), "p1", "male", { chapter: "2", quote: "그는 웃었다." });
+    expect(plain.characters[0]?.genderEvidence[0]).toEqual({ chapter: "2", gender: "male", quote: "그는 웃었다." });
   });
 
   it("票數沒有衝突時不看判斷結果", () => {

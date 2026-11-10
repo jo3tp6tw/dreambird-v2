@@ -28,6 +28,7 @@ import {
 import { locateChapter } from "../core/novel";
 import type { AnyStage } from "../core/stages";
 import { type PassageSource, collectPassages } from "../core/passages";
+import { surroundingText } from "../core/text";
 import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
@@ -290,6 +291,7 @@ async function runClassify(ctx: Context): Promise<ClassifyReport> {
 async function runMerge(ctx: Context): Promise<MergeReport> {
   const { deps } = ctx;
   const chunks = smallChunks(ctx.plan);
+  const chapterItems = ctx.plan.big.flatMap((big) => big.items.map((entry) => entry.item));
   const redirect = new Redirect();
   const report: MergeReport = { chunks: [] };
 
@@ -310,6 +312,8 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
       ctx.state.glossary = addGenderVote(ctx.state.glossary, id, vote.gender, {
         chapter: ctx.chapterId,
         quote: vote.evidence,
+        // 前後各一段原文也記下來：之後這個角色的性別證據衝突時，判斷要看得到這句話在講誰、在什麼時候
+        ...surroundingText(chapterItems, vote.evidence),
       });
       genders.push({ id, gender: vote.gender });
     }

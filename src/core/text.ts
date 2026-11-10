@@ -24,6 +24,28 @@ export function itemsText(items: readonly ChapterItem[]): string {
     .join("\n");
 }
 
+/**
+ * 某句依據所在那一段的前一段與後一段（只算文字段落，skip 不算）；各自最多 maxChars 字
+ * （前一段留尾巴、後一段留開頭，離依據近的部分比較有用）。找不到那一段就都是 undefined。
+ */
+export function surroundingText(
+  items: readonly ChapterItem[],
+  quote: string,
+  maxChars = 200,
+): { before?: string; after?: string } {
+  const lines = textLines(items);
+  const first = quote.split(/\n+/)[0]?.trim() ?? "";
+  if (first === "") return {};
+  const at = lines.findIndex((l) => quoteIn(l.text, first));
+  if (at < 0) return {};
+  const prev = lines[at - 1]?.text.trim();
+  const next = lines[at + 1]?.text.trim();
+  return {
+    ...(prev && { before: prev.length > maxChars ? `…${prev.slice(-maxChars)}` : prev }),
+    ...(next && { after: next.length > maxChars ? `${next.slice(0, maxChars)}…` : next }),
+  };
+}
+
 function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }

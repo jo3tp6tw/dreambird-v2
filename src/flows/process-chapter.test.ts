@@ -68,10 +68,6 @@ describe("一章的完整流程", () => {
 
     // 流程三：性別
     expect(report.merge?.chunks[0]?.genders).toEqual([{ id: "p1", gender: "female" }]);
-    // 性別證據連同前後各一段原文一起記下來（之後性別衝突時判斷要用）
-    expect((await glossaryOnDisk()).characters[0]?.genderEvidence).toEqual([
-      { chapter: "c2", gender: "female", quote: "그녀는 상태창을 닫았다.", before: "마지막으로 백나현. 이쪽은 1학년이었다." },
-    ]);
 
     // 流程四：백나현 的翻譯請求裡帶有同角色 나현이 的譯名
     const translateMessage = calls("translate-words").at(-1)?.messages[0]?.content ?? "";
@@ -235,5 +231,91 @@ describe("證據檢查", () => {
     const g = await glossaryOnDisk();
     expect(g.terms).toEqual([]);
     expect(g.characters[0]?.gender).toBe("unknown");
+  });
+});
+
+describe("合併的當下性別一男一女", () => {
+  const novel = [
+    [{ title: "1화" }, { paragraph: "나현이는 창가에 앉아 있었다." }],
+    [{ title: "2화" }, { paragraph: "마지막으로 백나현. 이쪽은 1학년이었다." }, { paragraph: "그녀는 상태창을 닫았다." }],
+    [{ title: "3화" }, { paragraph: "나현이라고 불리던 백나현이 웃었다." }],
+  ];
+  const evidence = "나현이라고 불리던 백나현이 웃었다.";
+
+  /**
+   * 第 1 章 나현이 投男票、第 2 章 백나현 投女票（劇本），第 3 章提議把兩邊合併。
+   * judge 是性別判斷對「是不是同一個人」的回答；maleVote 是 false 時第 1 章不投男票（兩邊就沒有衝突）。
+   */
+  async function scenario(judge: unknown, maleVote = true) {
+    await writeNovel(root, "novel-a", novel);
+    const { deps, calls, glossaryOnDisk } = setup((input) => {
+      const step = input.meta?.step;
+      if (step === "judge-gender") return judge;
+      if (step === "classify-characters") return { same: [] };
+      if (step === "merge-characters" && input.meta?.context?.chapterId === "c1") {
+        const genders = maleVote ? [{ id: "p1", gender: "male", evidence: "나현이는 창가에 앉아 있었다." }] : [];
+        return { same: [], genders };
+      }
+      if (step === "merge-characters" && input.meta?.context?.chapterId === "c3") {
+        const user = input.messages[0]?.content ?? "";
+        const ids = [...user.slice(0, user.indexOf("【文本】")).matchAll(/\[(p\d+)\]/g)].map((m) => m[1]);
+        return { same: [{ ids, evidence }], genders: [] };
+      }
+      return scriptedHandler(input);
+    });
+    deps.steps.gender = deps.steps.extract;
+    await run(deps, "c1");
+    await run(deps, "c2");
+    const report = await run(deps, "c3");
+    return { report, calls, glossary: await glossaryOnDisk() };
+  }
+
+  it("判斷是同一個人：照常合併，性別用判斷的結果，說明留給譯者；判斷看得到兩邊的性別與那句依據", async () => {
+    const { report, calls, glossary } = await scenario({ same: "yes", gender: "female", note: "原本是男性，第 3 章起是女性" });
+
+    expect(report.merge?.chunks[0]?.merges).toEqual([
+      { ids: ["p1", "p2"], merged: "p1", genderCheck: { same: "yes", gender: "female", note: "原本是男性，第 3 章起是女性" } },
+    ]);
+    expect(glossary.characters).toHaveLength(1);
+    expect(glossary.characters[0]).toMatchObject({
+      gender: "female",
+      genderVotes: { male: 1, female: 1 },
+      genderJudgment: { gender: "female", note: "原本是男性，第 3 章起是女性" },
+    });
+
+    expect(calls("judge-gender")).toHaveLength(1);
+    const message = calls("judge-gender")[0]?.messages[0]?.content ?? "";
+    expect(message).toContain("[p1] 性別：男");
+    expect(message).toContain("[p2] 性別：女");
+    expect(message).toContain(evidence);
+  });
+
+  it("判斷是不同的人：不合併，兩個角色各自保留", async () => {
+    const { report, glossary } = await scenario({ same: "no", gender: "unknown", note: "只是名字相近" });
+
+    expect(report.merge?.chunks[0]?.merges).toEqual([
+      { ids: ["p1", "p2"], refused: "different-person", genderCheck: { same: "no", gender: "unknown", note: "只是名字相近" } },
+    ]);
+    expect(glossary.characters.map((c) => [c.id, c.gender])).toEqual([
+      ["p1", "male"],
+      ["p2", "female"],
+    ]);
+  });
+
+  it("看不出來：照常合併，性別維持票數算出來的結果（不明），沒有判斷說明", async () => {
+    const { report, glossary } = await scenario({ same: "unclear", gender: "unknown", note: "" });
+
+    expect(report.merge?.chunks[0]?.merges[0]).toMatchObject({ ids: ["p1", "p2"], merged: "p1", genderCheck: { same: "unclear" } });
+    expect(glossary.characters).toHaveLength(1);
+    expect(glossary.characters[0]?.gender).toBe("unknown");
+    expect(glossary.characters[0]?.genderJudgment).toBeUndefined();
+  });
+
+  it("兩邊性別沒有衝突（只有一邊有票）時不判斷，照常合併", async () => {
+    const { report, calls, glossary } = await scenario({ same: "no", gender: "unknown", note: "不該被呼叫" }, false);
+
+    expect(calls("judge-gender")).toHaveLength(0);
+    expect(report.merge?.chunks[0]?.merges).toEqual([{ ids: ["p1", "p2"], merged: "p1" }]);
+    expect(glossary.characters).toHaveLength(1);
   });
 });

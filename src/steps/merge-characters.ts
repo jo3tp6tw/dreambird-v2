@@ -25,6 +25,8 @@ export interface RejectedClaim {
 
 export interface MergeAnswer {
   groups: string[][];
+  /** groups 每一組的原文依據（同一個順序） */
+  groupEvidence: string[];
   genders: { id: string; gender: "male" | "female"; evidence: string }[];
   rejected: RejectedClaim[];
 }
@@ -62,6 +64,7 @@ export function verifyMerge(
   text: string,
 ): MergeAnswer {
   const groups: string[][] = [];
+  const groupEvidence: string[] = [];
   const genders: MergeAnswer["genders"] = [];
   const rejected: RejectedClaim[] = [];
 
@@ -70,14 +73,17 @@ export function verifyMerge(
     if (ids.some((id) => !knownIds.has(id))) rejected.push({ kind: "same", ids, reason: "unknown-id" });
     else if (ids.length < 2) rejected.push({ kind: "same", ids, reason: "too-few" });
     else if (!quoteIn(text, entry.evidence)) rejected.push({ kind: "same", ids, reason: "evidence-not-found" });
-    else groups.push(ids);
+    else {
+      groups.push(ids);
+      groupEvidence.push(entry.evidence);
+    }
   }
   for (const entry of answer.genders) {
     if (!knownIds.has(entry.id)) rejected.push({ kind: "gender", ids: [entry.id], reason: "unknown-id" });
     else if (!quoteIn(text, entry.evidence)) rejected.push({ kind: "gender", ids: [entry.id], reason: "evidence-not-found" });
     else genders.push(entry);
   }
-  return { groups, genders, rejected };
+  return { groups, groupEvidence, genders, rejected };
 }
 
 export interface MergeResult extends MergeAnswer {

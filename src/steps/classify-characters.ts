@@ -37,22 +37,28 @@ export function verifyClassification(
   answer: z.infer<typeof classifySchema>,
   knownIds: ReadonlySet<string>,
   passages: readonly Passage[],
-): { groups: string[][]; rejected: RejectedGroup[] } {
+): { groups: string[][]; groupEvidence: string[]; rejected: RejectedGroup[] } {
   const haystack = passages.map((p) => p.text).join("\n");
   const groups: string[][] = [];
+  const groupEvidence: string[] = [];
   const rejected: RejectedGroup[] = [];
   for (const entry of answer.same) {
     const ids = [...new Set(entry.ids)];
     if (ids.some((id) => !knownIds.has(id))) rejected.push({ ids, reason: "unknown-id" });
     else if (ids.length < 2) rejected.push({ ids, reason: "too-few" });
     else if (!quoteIn(haystack, entry.evidence)) rejected.push({ ids, reason: "evidence-not-found" });
-    else groups.push(ids);
+    else {
+      groups.push(ids);
+      groupEvidence.push(entry.evidence);
+    }
   }
-  return { groups, rejected };
+  return { groups, groupEvidence, rejected };
 }
 
 export interface ClassifyResult {
   groups: string[][];
+  /** groups 每一組的原文依據（同一個順序） */
+  groupEvidence: string[];
   rejected: RejectedGroup[];
   usage: Usage;
 }

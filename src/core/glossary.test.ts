@@ -13,7 +13,6 @@ import {
   isChapterDone,
   markStage,
   mergeCharacters,
-  needsGenderJudgment,
   parseGlossary,
   relatedTranslated,
   setTranslation,
@@ -244,7 +243,7 @@ describe("進度", () => {
   });
 });
 
-describe("性別衝突的判斷", () => {
+describe("性別衝突的判斷結果", () => {
   const conflicted = () => {
     let g = sample();
     g = addGenderVote(g, "p1", "male", { chapter: "1", quote: "그는 웃었다." });
@@ -252,52 +251,29 @@ describe("性別衝突的判斷", () => {
     return g;
   };
 
-  it("票數男女都有、還沒判斷過的角色才需要判斷", () => {
-    expect(needsGenderJudgment(sample().characters[0]!)).toBe(false);
-    expect(needsGenderJudgment(conflicted().characters[0]!)).toBe(true);
-  });
-
-  it("判斷之後用判斷的性別，並記下當時的票數；之後票數變了要重新判斷", () => {
+  it("票數男女都有時，性別是不明；有判斷結果就用判斷的性別，並記下當時的票數", () => {
+    expect(conflicted().characters[0]?.gender).toBe("unknown");
     const judged = applyGenderJudgment(conflicted(), "p1", { gender: "female", note: "第 3 章起是女性" });
     const c = judged.characters[0]!;
     expect(c.gender).toBe("female");
     expect(c.genderJudgment).toEqual({ gender: "female", note: "第 3 章起是女性", votes: { male: 1, female: 1 } });
-    expect(needsGenderJudgment(c)).toBe(false);
     expect(parseGlossary(judged).characters[0]?.genderJudgment?.note).toBe("第 3 章起是女性");
-
-    // 跟目前的判斷一致的新票：不用重判
-    const same = addGenderVote(judged, "p1", "female", { chapter: "4", quote: "그녀가 말했다." });
-    expect(same.characters[0]?.gender).toBe("female");
-    expect(needsGenderJudgment(same.characters[0]!)).toBe(false);
-
-    // 跟目前的判斷矛盾的新票：要重判，重判之前沿用上次的判斷
-    const against = addGenderVote(judged, "p1", "male", { chapter: "5", quote: "그가 말했다." });
-    expect(against.characters[0]?.gender).toBe("female");
-    expect(needsGenderJudgment(against.characters[0]!)).toBe(true);
   });
 
-  it("判成男性之後只有女性的新票要重判；判成不明時任何新票都要重判", () => {
-    const male = applyGenderJudgment(conflicted(), "p1", { gender: "male", note: "x" });
-    expect(needsGenderJudgment(addGenderVote(male, "p1", "male", { chapter: "4", quote: "그가 갔다." }).characters[0]!)).toBe(false);
-    expect(needsGenderJudgment(addGenderVote(male, "p1", "female", { chapter: "4", quote: "그녀가 갔다." }).characters[0]!)).toBe(true);
-
-    const unknown = applyGenderJudgment(conflicted(), "p1", { gender: "unknown", note: "看不出來" });
-    expect(needsGenderJudgment(unknown.characters[0]!)).toBe(false);
-    expect(needsGenderJudgment(addGenderVote(unknown, "p1", "male", { chapter: "4", quote: "그가 갔다." }).characters[0]!)).toBe(true);
-    expect(needsGenderJudgment(addGenderVote(unknown, "p1", "female", { chapter: "4", quote: "그녀가 갔다." }).characters[0]!)).toBe(true);
+  it("判斷之後再來的票不會把性別改回不明", () => {
+    const judged = applyGenderJudgment(conflicted(), "p1", { gender: "female", note: "x" });
+    expect(addGenderVote(judged, "p1", "male", { chapter: "4", quote: "그가 갔다." }).characters[0]?.gender).toBe("female");
+    expect(addGenderVote(judged, "p1", "female", { chapter: "4", quote: "그녀가 갔다." }).characters[0]?.gender).toBe("female");
   });
 
-  it("性別證據可以附前後各一段原文，舊格式（沒有前後文）也能讀", () => {
-    const g = addGenderVote(sample(), "p1", "male", { chapter: "2", quote: "그는 웃었다.", before: "앞 문단", after: "뒤 문단" });
-    expect(parseGlossary(g).characters[0]?.genderEvidence[0]).toEqual({
-      chapter: "2",
-      gender: "male",
-      quote: "그는 웃었다.",
-      before: "앞 문단",
-      after: "뒤 문단",
-    });
-    const plain = addGenderVote(sample(), "p1", "male", { chapter: "2", quote: "그는 웃었다." });
-    expect(plain.characters[0]?.genderEvidence[0]).toEqual({ chapter: "2", gender: "male", quote: "그는 웃었다." });
+  it("兩個角色合併之後，判斷結果跟著留下來的角色", () => {
+    let g = sample();
+    g = addGenderVote(g, "p1", "male", { chapter: "1", quote: "그는 웃었다." });
+    g = addGenderVote(g, "p3", "female", { chapter: "2", quote: "그녀는 웃었다." });
+    const merged = mergeCharacters(g, ["p1", "p3"]);
+    expect(merged.glossary.characters.find((c) => c.id === "p1")?.gender).toBe("unknown");
+    const judged = applyGenderJudgment(merged.glossary, "p1", { gender: "female", note: "第 2 章起是女性" });
+    expect(judged.characters.find((c) => c.id === "p1")?.gender).toBe("female");
   });
 
   it("票數沒有衝突時不看判斷結果", () => {

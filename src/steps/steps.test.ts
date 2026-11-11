@@ -80,6 +80,7 @@ describe("流程二 classify", () => {
       passages,
     );
     expect(verified.groups).toEqual([["p1", "p3"]]);
+    expect(verified.groupEvidence).toEqual(["그녀는 하윤이라고 불렸다."]); // 通過的每一組附上它的依據
     expect(verified.rejected.map((r) => r.reason)).toEqual(["unknown-id", "too-few", "evidence-not-found"]);
   });
 
@@ -119,6 +120,7 @@ describe("流程三 merge", () => {
       text,
     );
     expect(result.groups).toEqual([["p1", "p2"]]);
+    expect(result.groupEvidence).toEqual(["그녀는 천둥 길드로 향했다."]);
     expect(result.genders.map((g) => [g.id, g.gender])).toEqual([["p1", "female"]]);
     expect(result.rejected.map((r) => `${r.kind}:${r.reason}`)).toEqual([
       "same:evidence-not-found",

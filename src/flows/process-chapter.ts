@@ -19,7 +19,6 @@ import {
   isStageDone,
   markStage,
   mergeCharacters,
-  needsGenderJudgment,
   resetStages,
   setTranslation,
   stagesAfter,
@@ -28,14 +27,13 @@ import {
 import { locateChapter } from "../core/novel";
 import type { AnyStage } from "../core/stages";
 import { type PassageSource, collectPassages } from "../core/passages";
-import { surroundingText } from "../core/text";
 import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import { classifyGroup } from "../steps/classify-characters";
 import { type Dropped, type StepDeps, extractWords } from "../steps/extract-glossary";
-import { judgeGender } from "../steps/judge-gender";
+import { type JudgeGenderResult, hasGenderConflictAmong, judgeGender } from "../steps/judge-gender";
 import { judgeChunk } from "../steps/merge-characters";
 import { translateChunk } from "../steps/translate-words";
 
@@ -99,10 +97,18 @@ export interface ExtractReport {
   chunks: { chunk: number; range: { from: number; to: number }; skipped: boolean; added: AddedWords; dropped: Dropped[] }[];
 }
 
+/** 一次合併的結果。合併的當下兩邊性別一男一女時，genderCheck 是額外判斷的結果。 */
+export interface MergeEntry {
+  ids: string[];
+  merged?: string;
+  refused?: MergeRefusal;
+  genderCheck?: { same: string; gender: string; note: string };
+}
+
 export interface ClassifyReport {
   /** 模糊配對找到的候選組數 */
   candidateGroups: number;
-  merges: { ids: string[]; merged?: string; refused?: MergeRefusal }[];
+  merges: MergeEntry[];
   rejected: { ids: string[]; reason: string }[];
 }
 
@@ -110,12 +116,10 @@ export interface MergeReport {
   chunks: {
     chunk: number;
     skipped: boolean;
-    merges: { ids: string[]; merged?: string; refused?: MergeRefusal }[];
+    merges: MergeEntry[];
     genders: { id: string; gender: "male" | "female" }[];
     rejected: { kind: string; ids: string[]; reason: string }[];
   }[];
-  /** 性別證據衝突的角色，額外判斷的結果 */
-  genderJudgments?: { id: string; situation: string; gender: string; note: string }[];
 }
 
 export interface TranslateReport {
@@ -204,17 +208,43 @@ class Redirect {
   }
 }
 
-function applyMerge(
+/**
+ * 合併一組角色。合併的當下，如果要併的各邊性別一邊是男、一邊是女，就拿這次合併的原文依據多問一次：
+ * - 是同一個人：照常合併，合併後的性別用判斷的結果（附一句說明給譯者）；
+ * - 不是同一個人：不合併；
+ * - 看不出來：照常合併（依據原本就通過檢查了），性別維持票數算出來的結果。
+ * 沒有提供 gender 步驟、或沒有依據時不判斷。
+ */
+async function applyMerge(
   ctx: Context,
   redirect: Redirect,
   ids: readonly string[],
-): { ids: string[]; merged?: string; refused?: MergeRefusal } {
+  evidence: string | undefined,
+  stage: "classify" | "merge",
+  unit: { index: number; total: number },
+): Promise<MergeEntry> {
   const resolved = [...new Set(ids.map((id) => redirect.resolve(id)))];
+
+  const genderStep = ctx.deps.steps.gender;
+  const sides = resolved.map((id) => findCharacter(ctx.state.glossary, id)).filter((c) => c !== undefined);
+  let check: JudgeGenderResult | undefined;
+  if (genderStep && evidence && sides.length === resolved.length && hasGenderConflictAmong(sides)) {
+    check = await guard(stage, unit, () =>
+      judgeGender(genderStep, { sides, evidence, ...callFor(ctx, stage, unit.index, unit.total) }),
+    );
+    addUsage(ctx.usage, check.usage);
+  }
+  const genderCheck = check && { same: check.same, gender: check.gender, note: check.note };
+  if (check?.same === "no") return { ids: resolved, refused: "different-person", ...(genderCheck && { genderCheck }) };
+
   const result = mergeCharacters(ctx.state.glossary, resolved);
   if (result.merged) {
     ctx.state.glossary = result.glossary;
     redirect.merge(resolved, result.merged);
-    return { ids: resolved, merged: result.merged };
+    if (check?.same === "yes") {
+      ctx.state.glossary = applyGenderJudgment(ctx.state.glossary, result.merged, { gender: check.gender, note: check.note });
+    }
+    return { ids: resolved, merged: result.merged, ...(genderCheck && { genderCheck }) };
   }
   return { ids: resolved, ...(result.refused && { refused: result.refused }) };
 }
@@ -281,7 +311,11 @@ async function runClassify(ctx: Context): Promise<ClassifyReport> {
     );
     addUsage(ctx.usage, result.usage);
     report.rejected.push(...result.rejected.map((r) => ({ ids: r.ids, reason: r.reason })));
-    for (const accepted of result.groups) report.merges.push(applyMerge(ctx, redirect, accepted));
+    for (const [k, accepted] of result.groups.entries()) {
+      report.merges.push(
+        await applyMerge(ctx, redirect, accepted, result.groupEvidence[k], "classify", { index, total: groups.length }),
+      );
+    }
   }
   return report;
 }
@@ -291,7 +325,6 @@ async function runClassify(ctx: Context): Promise<ClassifyReport> {
 async function runMerge(ctx: Context): Promise<MergeReport> {
   const { deps } = ctx;
   const chunks = smallChunks(ctx.plan);
-  const chapterItems = ctx.plan.big.flatMap((big) => big.items.map((entry) => entry.item));
   const redirect = new Redirect();
   const report: MergeReport = { chunks: [] };
 
@@ -305,15 +338,16 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
     }
     addUsage(ctx.usage, result.usage);
 
-    const merges = result.groups.map((ids) => applyMerge(ctx, redirect, ids));
+    const merges: MergeEntry[] = [];
+    for (const [k, ids] of result.groups.entries()) {
+      merges.push(await applyMerge(ctx, redirect, ids, result.groupEvidence[k], "merge", { index, total: chunks.length }));
+    }
     const genders: { id: string; gender: "male" | "female" }[] = [];
     for (const vote of result.genders) {
       const id = redirect.resolve(vote.id);
       ctx.state.glossary = addGenderVote(ctx.state.glossary, id, vote.gender, {
         chapter: ctx.chapterId,
         quote: vote.evidence,
-        // 前後各一段原文也記下來：之後這個角色的性別證據衝突時，判斷要看得到這句話在講誰、在什麼時候
-        ...surroundingText(chapterItems, vote.evidence),
       });
       genders.push({ id, gender: vote.gender });
     }
@@ -324,21 +358,6 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
       genders,
       rejected: result.rejected.map((r) => ({ kind: r.kind, ids: r.ids, reason: r.reason })),
     });
-  }
-
-  // 性別證據男女都有的角色：多問一次是什麼情況（只在票數變了的時候重新判斷）
-  const conflicted = deps.steps.gender ? ctx.state.glossary.characters.filter(needsGenderJudgment) : [];
-  for (const [index, character] of conflicted.entries()) {
-    const judged = await guard("merge", { index, total: conflicted.length }, () =>
-      judgeGender(deps.steps.gender as StepDeps, {
-        glossary: ctx.state.glossary,
-        character,
-        ...callFor(ctx, "merge", index, conflicted.length),
-      }),
-    );
-    addUsage(ctx.usage, judged.usage);
-    ctx.state.glossary = applyGenderJudgment(ctx.state.glossary, character.id, { gender: judged.gender, note: judged.note });
-    (report.genderJudgments ??= []).push({ id: character.id, situation: judged.situation, gender: judged.gender, note: judged.note });
   }
   return report;
 }

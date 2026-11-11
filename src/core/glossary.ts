@@ -34,14 +34,7 @@ const characterSchema = z
     genderEvidence: z
       .array(
         z
-          .object({
-            chapter: z.string().min(1),
-            gender: z.enum(["male", "female"]),
-            quote: z.string().min(1),
-            /** 這句依據前後各一段原文（投票當時記下，之後判斷性別衝突時用）。舊檔案沒有。 */
-            before: z.string().optional(),
-            after: z.string().optional(),
-          })
+          .object({ chapter: z.string().min(1), gender: z.enum(["male", "female"]), quote: z.string().min(1) })
           .strict(),
       )
       .default([]),
@@ -143,22 +136,6 @@ export function resolveGender(character: Pick<Character, "genderVotes" | "gender
   return computeGender(character.genderVotes);
 }
 
-/**
- * 票數衝突，而且：還沒判斷過；或判斷之後新來的票跟目前的判斷矛盾
- * （判成女性之後又有男性的票，反之亦然；判成不明的話，有任何新票就再看一次）。
- * 跟目前的判斷一致的新票不用重判。
- */
-export function needsGenderJudgment(character: Character): boolean {
-  if (!hasGenderConflict(character)) return false;
-  const judgment = character.genderJudgment;
-  if (!judgment) return true;
-  const newMale = character.genderVotes.male - judgment.votes.male;
-  const newFemale = character.genderVotes.female - judgment.votes.female;
-  if (judgment.gender === "female") return newMale > 0;
-  if (judgment.gender === "male") return newFemale > 0;
-  return newMale > 0 || newFemale > 0;
-}
-
 /** 記下性別判斷的結果 */
 export function applyGenderJudgment(glossary: Glossary, id: string, judgment: { gender: Gender; note: string }): Glossary {
   const next = clone(glossary);
@@ -235,7 +212,7 @@ export function findHits(glossary: Glossary, text: string): WordHits {
 
 // ---------- 流程二、三：歸組 ----------
 
-export type MergeRefusal = "unknown-id" | "too-few";
+export type MergeRefusal = "unknown-id" | "too-few" | "different-person";
 
 /**
  * 把幾個角色合併成一個（歸組：把不同的叫法放在同一個角色底下）。
@@ -285,7 +262,7 @@ export function addGenderVote(
   glossary: Glossary,
   id: string,
   gender: "male" | "female",
-  evidence?: { chapter: string; quote: string; before?: string; after?: string },
+  evidence?: { chapter: string; quote: string },
 ): Glossary {
   const next = clone(glossary);
   const character = findCharacter(next, id);
@@ -296,13 +273,7 @@ export function addGenderVote(
       (e) => e.chapter === evidence.chapter && e.gender === gender && e.quote === quote,
     );
     if (duplicate) return glossary;
-    character.genderEvidence.push({
-      chapter: evidence.chapter,
-      gender,
-      quote,
-      ...(evidence.before && { before: evidence.before }),
-      ...(evidence.after && { after: evidence.after }),
-    });
+    character.genderEvidence.push({ chapter: evidence.chapter, gender, quote });
   }
   character.genderVotes[gender] += 1;
   character.gender = resolveGender(character);

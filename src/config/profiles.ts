@@ -28,7 +28,7 @@ export const FLOW_PROFILES = {
   gender: "judge-gender",
   "translate-names": "translate-names",
   "translate-terms": "translate-terms",
-  pretranslate: "pretranslate",
+  pov: "pov",
   "translate-text": "translate-text",
   "translate-title": "translate-title",
 } as const;
@@ -114,7 +114,7 @@ export const profileOverridesSchema = z
     gender: stepOverrideSchema.optional(),
     "translate-names": stepOverrideSchema.optional(),
     "translate-terms": stepOverrideSchema.optional(),
-    pretranslate: stepOverrideSchema.optional(),
+    pov: stepOverrideSchema.optional(),
     "translate-text": stepOverrideSchema.optional(),
     "translate-title": stepOverrideSchema.optional(),
   })

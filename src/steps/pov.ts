@@ -1,17 +1,15 @@
 import { z } from "zod";
-import { type PovSegment, TEMP_TERM_KINDS, type TempTermKind, countOccurrences } from "../core/analysis";
-import type { ChapterItem } from "../core/chapter";
+import type { PovSegment } from "../core/analysis";
 import type { IndexedItem } from "../core/chunk";
-import { type Character, type Glossary, findHits, hasSource } from "../core/glossary";
+import { type Character, type Glossary, findHits } from "../core/glossary";
 import { itemsText, quoteIn } from "../core/text";
 import type { Message, Usage } from "../ports/llm";
 import { describeGender } from "./translate-words";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
 
-// 流程五：翻譯前分析（文檔 05 §3）。讀一個大塊（通常就是整章），
-// 標出敘述視角，並提取「這章內需要統一譯法」的暫時術語（只提取不翻譯）。
+// 視角流程（文檔 05 §3）。讀一個大塊（通常就是整章），標出敘述視角。
 
-export const pretranslateSchema = z
+export const povSchema = z
   .object({
     pov: z.array(
       z.discriminatedUnion("person", [
@@ -33,14 +31,10 @@ export const pretranslateSchema = z
           .strict(),
       ]),
     ),
-    tempTerms: z.array(z.object({ source: z.string(), kind: z.enum(TEMP_TERM_KINDS), note: z.string() }).strict()),
   })
   .strict();
 
-export type PretranslateAnswer = z.infer<typeof pretranslateSchema>;
-
-/** 暫時術語最多幾個；超過的保留整章出現次數最多的。 */
-export const MAX_TEMP_TERMS = 15;
+export type PovAnswer = z.infer<typeof povSchema>;
 
 export interface RejectedPov {
   start: number;
@@ -57,19 +51,6 @@ export interface PovNote {
   extendedFrom?: number;
   /** 重問後仍沒有有效的視角，沿用前一個大塊的視角 */
   carriedOver?: true;
-}
-
-export interface RejectedTempTerm {
-  source: string;
-  reason: "empty" | "not-in-text" | "too-few" | "in-glossary" | "duplicate" | "over-limit";
-  count?: number;
-}
-
-export interface AcceptedTempTerm {
-  source: string;
-  kind: TempTermKind;
-  note: string;
-  count: number;
 }
 
 // ---------- 輸入 ----------
@@ -97,12 +78,9 @@ export function describePov(segment: PovSegment, describe: (form: string) => str
   return segment.viewpoint ? `第三人稱，視角跟著 ${describe(segment.viewpoint)}` : "第三人稱，沒有固定跟著某個角色";
 }
 
-export function buildPretranslateMessage(args: {
+export function buildPovMessage(args: {
   present: readonly PresentCharacter[];
-  terms: readonly string[];
   entries: readonly IndexedItem[];
-  /** 前面的大塊已經收的暫時術語 */
-  previousTempTerms?: readonly string[];
   /** 上一個大塊最後一段的視角（已換成叫法） */
   previousPov?: PovSegment;
 }): string {
@@ -115,13 +93,9 @@ export function buildPretranslateMessage(args: {
           .join("\n")
       : "（沒有）";
   sections.push(`【這段出現的已知角色】\n${characters}`);
-  sections.push(`【這段出現的已知術語】\n${args.terms.length > 0 ? args.terms.join("、") : "（沒有）"}`);
 
   if (args.previousPov) {
     sections.push(`【前一段的視角】\n${describePov(args.previousPov, (form) => form)}`);
-  }
-  if (args.previousTempTerms && args.previousTempTerms.length > 0) {
-    sections.push(`【前面已經收的暫時術語（不要重複輸出）】\n${args.previousTempTerms.join("、")}`);
   }
 
   sections.push(`【文本】\n${numberedBody(args.entries)}`);
@@ -135,7 +109,7 @@ export function buildPretranslateMessage(args: {
  * 回傳的段落依 start 排序，第一段從大塊的第一個文字段落開始。
  */
 export function verifyPov(
-  answer: PretranslateAnswer["pov"],
+  answer: PovAnswer["pov"],
   entries: readonly IndexedItem[],
   present: readonly PresentCharacter[],
 ): { segments: PovSegment[]; rejected: RejectedPov[]; notes: PovNote[] } {
@@ -152,7 +126,7 @@ export function verifyPov(
   const notes: PovNote[] = [];
 
   const candidates = [...answer].sort((a, b) => a.start - b.start);
-  const valid: PretranslateAnswer["pov"] = [];
+  const valid: PovAnswer["pov"] = [];
   for (const segment of candidates) {
     if (!lineIndexes.has(segment.start)) rejected.push({ start: segment.start, reason: "not-a-text-line" });
     else if (valid.some((v) => v.start === segment.start)) rejected.push({ start: segment.start, reason: "duplicate-start" });
@@ -223,53 +197,6 @@ export function mergeAdjacent(segments: readonly PovSegment[]): PovSegment[] {
   return result;
 }
 
-/**
- * 暫時術語：要出現在整章原文裡、至少 2 次、不是詞表裡的詞、不重複。
- * 數量上限在整章收完後另外套用（見 limitTempTerms）。
- */
-export function verifyTempTerms(
-  answer: PretranslateAnswer["tempTerms"],
-  chapterText: string,
-  glossary: Glossary,
-  already: ReadonlySet<string>,
-): { accepted: AcceptedTempTerm[]; rejected: RejectedTempTerm[] } {
-  const accepted: AcceptedTempTerm[] = [];
-  const rejected: RejectedTempTerm[] = [];
-  for (const entry of answer) {
-    const source = entry.source.trim();
-    if (source === "") {
-      rejected.push({ source: entry.source, reason: "empty" });
-      continue;
-    }
-    const count = countOccurrences(chapterText, source);
-    if (count === 0) rejected.push({ source, reason: "not-in-text" });
-    else if (hasSource(glossary, source)) rejected.push({ source, reason: "in-glossary", count });
-    else if (count < 2) rejected.push({ source, reason: "too-few", count });
-    else if (already.has(source) || accepted.some((a) => a.source === source)) rejected.push({ source, reason: "duplicate", count });
-    else accepted.push({ source, kind: entry.kind, note: entry.note.trim(), count });
-  }
-  return { accepted, rejected };
-}
-
-/** 超過上限時，保留整章出現次數最多的（同次數依原本順序），其餘回報為 over-limit。順序維持原本的。 */
-export function limitTempTerms(
-  terms: readonly AcceptedTempTerm[],
-  max: number = MAX_TEMP_TERMS,
-): { kept: AcceptedTempTerm[]; dropped: RejectedTempTerm[] } {
-  if (terms.length <= max) return { kept: [...terms], dropped: [] };
-  const keep = new Set(
-    terms
-      .map((term, i) => ({ term, i }))
-      .sort((a, b) => b.term.count - a.term.count || a.i - b.i)
-      .slice(0, max)
-      .map((x) => x.term),
-  );
-  return {
-    kept: terms.filter((t) => keep.has(t)),
-    dropped: terms.filter((t) => !keep.has(t)).map((t) => ({ source: t.source, reason: "over-limit" as const, count: t.count })),
-  };
-}
-
 // ---------- 重問 ----------
 
 /** 視角驗證後是空的時，最多問幾次（含第一次）。 */
@@ -291,7 +218,7 @@ export function buildPovFeedback(rejected: readonly RejectedPov[], answerWasEmpt
     for (const r of rejected) lines.push(`- start ${r.start}：${REJECT_REASON_TEXT[r.reason]}`);
   }
   lines.push(
-    "請重新輸出完整的 JSON（pov 與 tempTerms）。pov 至少一段，第一段從文本的第一個段落開始；" +
+    "請重新輸出完整的 JSON。pov 至少一段，第一段從文本的第一個段落開始；" +
       "evidence 只能從那一段範圍內的某一個段落裡逐字照抄一句旁白，不跨段、不改寫、不取自對話。",
   );
   return lines.join("\n");
@@ -304,40 +231,33 @@ function firstTextLine(entries: readonly IndexedItem[]): number | undefined {
 
 // ---------- 呼叫 ----------
 
-export interface PretranslateResult {
+export interface PovResult {
   segments: PovSegment[];
   povRejected: RejectedPov[];
   povNotes: PovNote[];
-  tempTerms: AcceptedTempTerm[];
-  tempTermsRejected: RejectedTempTerm[];
   /** 視角是空的而重問的次數 */
   retries: number;
   usage: Usage;
 }
 
 /** 這個大塊沒有任何文字（只有 skip）時不呼叫 AI，回傳 undefined。 */
-export async function analyzeChunk(
+export async function analyzePov(
   deps: StepDeps,
   args: {
     glossary: Glossary;
     /** 這個大塊 */
     entries: readonly IndexedItem[];
-    /** 整章原文（暫時術語的出現次數以整章計） */
-    chapterItems: readonly ChapterItem[];
-    previousTempTerms?: readonly string[];
     previousPov?: PovSegment;
   } & CallOptions,
-): Promise<PretranslateResult | undefined> {
+): Promise<PovResult | undefined> {
   const items = args.entries.map((e) => e.item);
   const text = itemsText(items);
   if (text.trim() === "") return undefined;
 
   const hits = findHits(args.glossary, text);
-  const message = buildPretranslateMessage({
+  const message = buildPovMessage({
     present: hits.characters,
-    terms: hits.terms.map((t) => t.source),
     entries: args.entries,
-    ...(args.previousTempTerms && { previousTempTerms: args.previousTempTerms }),
     ...(args.previousPov && { previousPov: args.previousPov }),
   });
 
@@ -345,23 +265,23 @@ export async function analyzeChunk(
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const povRejected: RejectedPov[] = [];
   let retries = 0;
-  let answer: PretranslateAnswer;
+  let answer: PovAnswer;
   let pov: ReturnType<typeof verifyPov>;
 
   for (let attempt = 1; ; attempt++) {
     const result = await deps.model.generate({
       system: deps.systemPrompt,
       messages: [...messages],
-      output: { type: "json", schema: pretranslateSchema },
+      output: { type: "json", schema: povSchema },
       ...(args.signal && { signal: args.signal }),
-      meta: callMeta("pretranslate", args),
+      meta: callMeta("pov", args),
     });
     usage.inputTokens += result.usage.inputTokens;
     usage.outputTokens += result.usage.outputTokens;
     if (result.usage.cachedInputTokens !== undefined) {
       usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + result.usage.cachedInputTokens;
     }
-    answer = pretranslateSchema.parse(result.object);
+    answer = povSchema.parse(result.object);
     pov = verifyPov(answer.pov, args.entries, hits.characters);
     povRejected.push(...pov.rejected.map((r) => ({ ...r, attempt })));
     if (pov.segments.length > 0 || attempt >= MAX_POV_ATTEMPTS) break;
@@ -382,19 +302,5 @@ export async function analyzeChunk(
     povNotes.push({ start: firstLine, carriedOver: true });
   }
 
-  const terms = verifyTempTerms(
-    answer.tempTerms,
-    itemsText(args.chapterItems),
-    args.glossary,
-    new Set(args.previousTempTerms ?? []),
-  );
-  return {
-    segments,
-    povRejected,
-    povNotes,
-    tempTerms: terms.accepted,
-    tempTermsRejected: terms.rejected,
-    retries,
-    usage,
-  };
+  return { segments, povRejected, povNotes, retries, usage };
 }

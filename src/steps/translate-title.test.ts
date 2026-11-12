@@ -18,11 +18,9 @@ const input = {
     { index: 2, source: "가나는 마바를 봤다.", translation: "甲乙看了丙。" },
     { index: 3, source: "그것이 다라 마바였다.", translation: "那就是丁丙。" },
   ],
-  tempTerms: [],
-  chapterTerms: [],
 };
 
-describe("流程七：輸入", () => {
+describe("標題：輸入", () => {
   it("相關內文：包含整句標題的排第一，其次 BM25；不相關的不附", () => {
     expect(selectParagraphs(input).map((s) => [s.index, s.containsQuery])).toEqual([
       [3, true],
@@ -46,7 +44,7 @@ describe("流程七：輸入", () => {
   });
 });
 
-describe("流程七：呼叫", () => {
+describe("標題：呼叫", () => {
   it("對不上時重問一次；沒有標題不呼叫", async () => {
     const model = createFakeModel([JSON.stringify({ titles: [] }), JSON.stringify({ titles: [{ index: 0, text: " 丁丙 " }] })]);
     const result = await translateTitles({ model, systemPrompt: "S" }, input);

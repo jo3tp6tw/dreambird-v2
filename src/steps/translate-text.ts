@@ -1,27 +1,33 @@
 import { z } from "zod";
-import { type ChapterTerm, type PovSegment, type TempTerm, type TranslatedLine, povFor } from "../core/analysis";
+import { type PovSegment, type TranslatedLine, povFor } from "../core/analysis";
 import type { IndexedItem } from "../core/chunk";
 import { type Glossary, findCharacterBySource, findHits } from "../core/glossary";
 import { itemsText } from "../core/text";
 import type { Usage } from "../ports/llm";
+import { describePov, numberedBody } from "./pov";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
-import { describePov, numberedBody } from "./pretranslate";
 import { describeGender } from "./translate-words";
 
-// 流程六：翻譯（文檔 05 §4）。依序翻一個小塊，以段落為單位輸出。
-// 暫時術語第一次被翻出來的譯法成為章節術語，後面的小塊沿用（先翻的先算）。
+// 翻譯流程（文檔 05 §4）。依序翻一個小塊，以段落為單位輸出。
+// 小塊很小（預設 500 字），所以另外附上比較長的前文（原文與譯文）和後文（只有原文）。
+// 用詞是否跟前文一致不在這裡處理：翻完之後由檢查流程比對，有問題才修改。
 
 export const translateTextSchema = z
   .object({
     lines: z.array(z.object({ index: z.number().int(), text: z.string() }).strict()),
-    terms: z.array(z.object({ source: z.string(), translation: z.string() }).strict()),
   })
   .strict();
 
 export type TranslateTextAnswer = z.infer<typeof translateTextSchema>;
 
-/** 前文：前一個小塊最後幾段。 */
-export const CONTEXT_LINES = 3;
+/** 翻譯用的小塊上限（字）。詞表流程的小塊另外算（文檔 02）。 */
+export const TRANSLATE_CHUNK_CHARS = 500;
+
+/** 前文：往前最多取幾個字的原文（連同譯文一起附上）。 */
+export const CONTEXT_BEFORE_CHARS = 1000;
+
+/** 後文：往後最多取幾個字的原文。 */
+export const CONTEXT_AFTER_CHARS = 500;
 
 /** 譯文段落數不對時，最多問幾次（含第一次）。 */
 export const MAX_ALIGN_ATTEMPTS = 2;
@@ -38,15 +44,10 @@ export class MisalignedOutputError extends Error {
   }
 }
 
-export interface RejectedChapterTerm {
-  source: string;
-  reason: "not-requested" | "empty" | "not-in-translation" | "duplicate";
-}
-
 export interface Inconsistency {
   source: string;
   expected: string;
-  kind: "glossary" | "chapter-term";
+  kind: "glossary";
 }
 
 // ---------- 輸入 ----------
@@ -64,6 +65,38 @@ export function textEntries(entries: readonly IndexedItem[]): { index: number; t
   });
 }
 
+/**
+ * 從最靠近的那一頭開始取，累計字數不超過上限就繼續取。
+ * 最靠近的那一段一定會取（就算它自己就超過上限），這樣前後文不會因為一段很長而整個不見。
+ * items 要依「由近到遠」的順序傳入，回傳的也是由近到遠。
+ */
+export function takeWithin<T>(items: readonly T[], length: (item: T) => number, maxChars: number): T[] {
+  const taken: T[] = [];
+  let total = 0;
+  for (const item of items) {
+    const size = length(item);
+    if (taken.length > 0 && total + size > maxChars) break;
+    taken.push(item);
+    total += size;
+  }
+  return taken;
+}
+
+const charCount = (text: string): number => Array.from(text).length;
+
+/** 前文：緊接在這個小塊之前、已經翻好的段落（原文與譯文），依原本的順序。 */
+export function contextBefore(
+  translated: readonly { source: string; translation: string }[],
+  maxChars: number = CONTEXT_BEFORE_CHARS,
+): { source: string; translation: string }[] {
+  return takeWithin([...translated].reverse(), (p) => charCount(p.source), maxChars).reverse();
+}
+
+/** 後文：緊接在這個小塊之後的原文段落，依原本的順序。 */
+export function contextAfter(following: readonly string[], maxChars: number = CONTEXT_AFTER_CHARS): string[] {
+  return takeWithin(following, charCount, maxChars);
+}
+
 /** 把叫法描述成「叫法（譯名，性別）」；用目前的詞表反查角色，所以合併後拿到的是最新資料。 */
 export function describeForm(glossary: Glossary, form: string): string {
   const character = findCharacterBySource(glossary, form);
@@ -77,38 +110,10 @@ export interface TranslateTextInput {
   glossary: Glossary;
   entries: readonly IndexedItem[];
   pov: readonly PovSegment[];
-  tempTerms: readonly TempTerm[];
-  chapterTerms: readonly ChapterTerm[];
-  /** 前一個小塊的最後幾段：原文與譯文 */
+  /** 前文：這個小塊之前已經翻好的段落（原文與譯文），已經挑好要附的範圍 */
   previous: readonly { source: string; translation: string }[];
-}
-
-/** 這個小塊裡出現的暫時術語，分成已有章節譯法的、還沒有的。 */
-export function tempTermsInChunk(
-  text: string,
-  tempTerms: readonly TempTerm[],
-  chapterTerms: readonly ChapterTerm[],
-): { fixed: { term: TempTerm; translation: string }[]; open: TempTerm[] } {
-  const fixed: { term: TempTerm; translation: string }[] = [];
-  const open: TempTerm[] = [];
-  for (const term of tempTerms) {
-    if (!text.includes(term.source)) continue;
-    const decided = chapterTerms.find((c) => c.source === term.source);
-    if (decided) fixed.push({ term, translation: decided.translation });
-    else open.push(term);
-  }
-  return { fixed, open };
-}
-
-const KIND_LABEL: Record<TempTerm["kind"], string> = {
-  address: "稱呼",
-  object: "事物",
-  phrase: "說法",
-  sense: "詞義",
-};
-
-function describeTerm(term: TempTerm): string {
-  return `${KIND_LABEL[term.kind]}${term.note ? `：${term.note}` : ""}`;
+  /** 後文：這個小塊之後的原文段落，已經挑好要附的範圍 */
+  following?: readonly string[];
 }
 
 /** 【詞表】：文字裡命中的人名（附譯名與性別）與術語（附譯名）。沒有命中回傳 undefined。 */
@@ -129,12 +134,6 @@ export function glossarySection(glossary: Glossary, text: string): string | unde
   return lines.length > 0 ? `【詞表】\n${lines.join("\n")}` : undefined;
 }
 
-/** 【本章已定的譯法】：命中、已有章節譯法的暫時術語。沒有回傳 undefined。 */
-export function chapterTermsSection(fixed: readonly { term: TempTerm; translation: string }[]): string | undefined {
-  if (fixed.length === 0) return undefined;
-  return `【本章已定的譯法】\n${fixed.map(({ term, translation }) => `${term.source}→${translation}（${describeTerm(term)}）`).join("\n")}`;
-}
-
 export function buildTranslateTextMessage(input: TranslateTextInput): string {
   const lines = textEntries(input.entries);
   const text = lines.map((l) => l.text).join("\n");
@@ -153,23 +152,21 @@ export function buildTranslateTextMessage(input: TranslateTextInput): string {
     );
   }
 
-  // 詞表
+  // 詞表：只看要翻譯的文本裡出現的詞
   const glossary = glossarySection(input.glossary, text);
   if (glossary) sections.push(glossary);
-
-  // 暫時術語
-  const { fixed, open } = tempTermsInChunk(text, input.tempTerms, input.chapterTerms);
-  const decided = chapterTermsSection(fixed);
-  if (decided) sections.push(decided);
-  if (open.length > 0) {
-    sections.push(`【本章需要統一、還沒有譯法的詞】\n${open.map((term) => `${term.source}（${describeTerm(term)}）`).join("\n")}`);
-  }
 
   // 前文
   if (input.previous.length > 0) {
     sections.push(
       `【前文（已翻譯，只供參考，不要輸出）】\n${input.previous.map((p) => `原文：${p.source}\n譯文：${p.translation}`).join("\n\n")}`,
     );
+  }
+
+  // 後文
+  const following = input.following ?? [];
+  if (following.length > 0) {
+    sections.push(`【後文（還沒翻譯，只供參考，不要翻譯、不要輸出）】\n${following.join("\n\n")}`);
   }
 
   sections.push(`【要翻譯的文本】\n${numberedBody(paragraphEntries(input.entries))}`);
@@ -205,35 +202,8 @@ export function verifyLines(answer: TranslateTextAnswer["lines"], expected: read
   return expected.map((index) => ({ index, text: seen.get(index) as string }));
 }
 
-/** 暫時術語的譯法：要是這次要求的、譯法不是空的、而且出現在這個小塊的譯文裡。 */
-export function verifyChapterTerms(
-  answer: TranslateTextAnswer["terms"],
-  requested: ReadonlySet<string>,
-  translation: string,
-): { accepted: { source: string; translation: string }[]; rejected: RejectedChapterTerm[] } {
-  const accepted: { source: string; translation: string }[] = [];
-  const rejected: RejectedChapterTerm[] = [];
-  for (const entry of answer) {
-    const source = entry.source.trim();
-    const value = entry.translation.trim();
-    if (!requested.has(source)) rejected.push({ source, reason: "not-requested" });
-    else if (value === "") rejected.push({ source, reason: "empty" });
-    else if (accepted.some((a) => a.source === source)) rejected.push({ source, reason: "duplicate" });
-    else if (!translation.includes(value)) rejected.push({ source, reason: "not-in-translation" });
-    else accepted.push({ source, translation: value });
-  }
-  return { accepted, rejected };
-}
-
-/** 原文出現已有譯名的詞表詞或章節術語，譯文卻沒有包含那個譯名（只報告）。 */
-export function findInconsistencies(
-  glossary: Glossary,
-  sourceText: string,
-  translation: string,
-  chapterTerms: readonly ChapterTerm[],
-  /** 這章的暫時術語：詞表詞只出現在它們裡面時不算 */
-  tempTerms: readonly Pick<TempTerm, "source">[] = [],
-): Inconsistency[] {
+/** 原文出現已有譯名的詞表詞，譯文卻沒有包含那個譯名（只報告）。 */
+export function findInconsistencies(glossary: Glossary, sourceText: string, translation: string): Inconsistency[] {
   const hits = findHits(glossary, sourceText);
   const expected: Inconsistency[] = [
     ...hits.terms.flatMap((t) => (t.translation ? [{ source: t.source, expected: t.translation, kind: "glossary" as const }] : [])),
@@ -243,17 +213,10 @@ export function findInconsistencies(
         return value ? [{ source, expected: value, kind: "glossary" as const }] : [];
       }),
     ),
-    ...chapterTerms
-      .filter((c) => sourceText.includes(c.source))
-      .map((c) => ({ source: c.source, expected: c.translation, kind: "chapter-term" as const })),
   ];
 
-  // 詞表詞只出現在更長的詞（詞表詞或暫時術語）裡面時，譯文本來就不會有它自己的譯名，不算不一致
-  const words = [
-    ...hits.terms.map((t) => t.source),
-    ...hits.characters.flatMap((c) => c.presentForms),
-    ...tempTerms.map((t) => t.source),
-  ].filter((w) => sourceText.includes(w));
+  // 詞表詞只出現在更長的詞表詞裡面時，譯文本來就不會有它自己的譯名，不算不一致
+  const words = [...hits.terms.map((t) => t.source), ...hits.characters.flatMap((c) => c.presentForms)];
   const standsAlone = (source: string): boolean => {
     let masked = sourceText;
     for (const w of words) {
@@ -268,8 +231,6 @@ export function findInconsistencies(
 
 export interface TranslateTextResult {
   lines: TranslatedLine[];
-  chapterTerms: { source: string; translation: string }[];
-  termsRejected: RejectedChapterTerm[];
   inconsistencies: Inconsistency[];
   /** 譯文段落不對齊而重問的次數 */
   retries: number;
@@ -288,7 +249,6 @@ export async function translateTextChunk(
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   let retries = 0;
   let verified: TranslatedLine[] | undefined;
-  let answer: TranslateTextAnswer | undefined;
 
   for (let attempt = 1; verified === undefined; attempt++) {
     const result = await deps.model.generate({
@@ -303,7 +263,7 @@ export async function translateTextChunk(
     if (result.usage.cachedInputTokens !== undefined) {
       usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + result.usage.cachedInputTokens;
     }
-    answer = translateTextSchema.parse(result.object);
+    const answer = translateTextSchema.parse(result.object);
     try {
       verified = verifyLines(answer.lines, lines.map((l) => l.index));
     } catch (error) {
@@ -314,14 +274,9 @@ export async function translateTextChunk(
 
   const sourceText = itemsText(paragraphEntries(args.entries).map((e) => e.item));
   const translation = verified.map((l) => l.text).join("\n");
-  const { open } = tempTermsInChunk(sourceText, args.tempTerms, args.chapterTerms);
-  const terms = verifyChapterTerms(answer?.terms ?? [], new Set(open.map((t) => t.source)), translation);
   return {
     lines: verified,
-    chapterTerms: terms.accepted,
-    termsRejected: terms.rejected,
-    // 這次才定下的譯法已經確認在譯文裡，只需要檢查之前定下的
-    inconsistencies: findInconsistencies(args.glossary, sourceText, translation, args.chapterTerms, args.tempTerms),
+    inconsistencies: findInconsistencies(args.glossary, sourceText, translation),
     retries,
     usage,
   };

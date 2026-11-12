@@ -118,7 +118,7 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     gender: await stepDeps("gender"),
     translateNames: await stepDeps("translate-names"),
     translateTerms: await stepDeps("translate-terms"),
-    pretranslate: await stepDeps("pretranslate"),
+    pov: await stepDeps("pov"),
     translateText: await stepDeps("translate-text"),
     translateTitle: await stepDeps("translate-title"),
   };

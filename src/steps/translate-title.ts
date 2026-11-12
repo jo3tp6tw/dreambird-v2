@@ -1,20 +1,13 @@
 import { z } from "zod";
-import type { ChapterTerm, TempTerm, TranslatedLine } from "../core/analysis";
+import type { TranslatedLine } from "../core/analysis";
 import { type RelatedParagraph, relatedParagraphs } from "../core/bm25";
 import type { Glossary } from "../core/glossary";
 import type { Usage } from "../ports/llm";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
-import {
-  MAX_ALIGN_ATTEMPTS,
-  MisalignedOutputError,
-  chapterTermsSection,
-  glossarySection,
-  tempTermsInChunk,
-  verifyLines,
-} from "./translate-text";
+import { MAX_ALIGN_ATTEMPTS, MisalignedOutputError, glossarySection, verifyLines } from "./translate-text";
 
-// 流程七：標題翻譯（文檔 05 §5）。一章一次，翻這章所有的標題。
-// 附前一章標題的原文與譯文、和標題相關的內文段落（原文與譯文）、命中的詞表詞與章節術語。
+// 標題翻譯（文檔 05 §5）。一章一次，翻這章所有的標題。
+// 附前一章標題的原文與譯文、和標題相關的內文段落（原文與譯文）、命中的詞表詞。
 
 export const translateTitleSchema = z
   .object({ titles: z.array(z.object({ index: z.number().int(), text: z.string() }).strict()) })
@@ -37,8 +30,6 @@ export interface TranslateTitleInput {
   previousTitles: readonly BilingualLine[];
   /** 這章已翻譯的正文段落 */
   paragraphs: readonly BilingualLine[];
-  tempTerms: readonly TempTerm[];
-  chapterTerms: readonly ChapterTerm[];
 }
 
 export interface SelectedParagraph extends RelatedParagraph {
@@ -68,8 +59,6 @@ export function buildTranslateTitleMessage(input: TranslateTitleInput, selected:
   const text = [...input.titles.map((t) => t.text), ...related.map((p) => p.source)].join("\n");
   const glossary = glossarySection(input.glossary, text);
   if (glossary) sections.push(glossary);
-  const decided = chapterTermsSection(tempTermsInChunk(text, input.tempTerms, input.chapterTerms).fixed);
-  if (decided) sections.push(decided);
 
   if (selected.length > 0) {
     const body = selected.map((s) => {

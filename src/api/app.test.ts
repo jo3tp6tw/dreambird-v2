@@ -27,7 +27,7 @@ function appWith(handler: Parameters<typeof createHandlerModel>[0] = scriptedHan
     novels: createFsNovelStore(root),
     glossaries: createFsGlossaryStore(root),
     reports: createFsReportStore(root),
-    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
+    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
   });
   return { app, model };
@@ -54,10 +54,10 @@ describe("翻譯端點", () => {
     const { app } = appWith((input) => {
       const step = input.meta?.step;
       const user = input.messages[0]?.content ?? "";
-      if (step === "pretranslate") return { pov: [], tempTerms: [] };
+      if (step === "pov") return { pov: [] };
       if (step === "translate-text") {
         const lines = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `譯${m[1]}` }));
-        return { lines, terms: [] };
+        return { lines };
       }
       if (step === "translate-title") {
         const titles = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `標題${m[1]}` }));
@@ -87,7 +87,7 @@ describe("翻譯端點", () => {
 
     // 重設翻譯正文會連同標題一起重設
     const reset = await app.request("/novels/novel-a/chapters/c1/stages/translate-text", { method: "DELETE" });
-    expect(await reset.json()).toEqual({ novelId: "novel-a", chapterId: "c1", reset: "translate-text", stages: ["pretranslate"] });
+    expect(await reset.json()).toEqual({ novelId: "novel-a", chapterId: "c1", reset: "translate-text", stages: ["pov"] });
     const rerun = await app.request("/novels/novel-a/chapters/c1/stages/translate-text", post());
     expect(rerun.status).toBe(200);
   });
@@ -176,7 +176,7 @@ describe("POST 處理一章", () => {
     const app = createApp({
       novels: createFsNovelStore(root),
       glossaries: createFsGlossaryStore(root),
-      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
 
@@ -257,7 +257,7 @@ describe("單獨管理每個階段", () => {
       { stage: "merge", completed: false, hasReport: false },
       { stage: "translate-names", completed: false, hasReport: false },
       { stage: "translate-terms", completed: false, hasReport: false },
-      { stage: "pretranslate", completed: false, hasReport: false },
+      { stage: "pov", completed: false, hasReport: false },
       { stage: "translate-text", completed: false, hasReport: false },
       { stage: "translate-title", completed: false, hasReport: false },
     ]);
@@ -321,7 +321,7 @@ describe("單獨管理每個階段", () => {
         append: async (_n, c, e) => void traces.set(`${c}/${e.stage}`, [...(traces.get(`${c}/${e.stage}`) ?? []), e]),
         read: async (_n, c, s) => (traces.get(`${c}/${s}`) ?? []) as never,
       },
-      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
     traces.set("c1/extract-names", [{ stage: "extract-names", request: { messages: [] } }]);

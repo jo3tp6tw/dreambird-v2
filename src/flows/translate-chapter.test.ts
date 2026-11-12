@@ -55,20 +55,13 @@ function section(text: string, marker: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-function pretranslateAnswer(input: LlmInput): unknown {
+function povAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
   const id = /\[(p\d+)\] 나현이/.exec(user)?.[1] ?? null;
-  return {
-    pov: [{ start: 1, person: "first", narrator: id, evidence: "나현이는 형을 불렀다." }],
-    tempTerms: [
-      { source: "형", kind: "address", note: "主角對某人的稱呼" },
-      { source: "상태창", kind: "object", note: "" }, // 詞表裡已有
-      { source: "대답", kind: "sense", note: "" }, // 只出現一次
-    ],
-  };
+  return { pov: [{ start: 1, person: "first", narrator: id, evidence: "나현이는 형을 불렀다." }] };
 }
 
-/** 假譯者：每段譯成「譯[編號]」，有「형」就用 大哥，並在它還沒有譯法時回報。 */
+/** 假譯者：每段譯成「譯[編號]」，有「형」就加上 大哥，有「나현이」就加上 娜賢。 */
 function translateAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
   const body = section(user, "【要翻譯的文本】\n");
@@ -76,8 +69,7 @@ function translateAnswer(input: LlmInput): unknown {
     index: Number(m[1]),
     text: `譯${m[1]}${(m[2] ?? "").includes("형") ? "大哥" : ""}${(m[2] ?? "").includes("나현이") ? "娜賢" : ""}`,
   }));
-  const open = section(user, "【本章需要統一、還沒有譯法的詞】\n");
-  return { lines, terms: open.includes("형（") ? [{ source: "형", translation: "大哥" }] : [] };
+  return { lines };
 }
 
 /** 假譯者：標題譯成「題[編號]」。 */
@@ -94,7 +86,7 @@ function setup(override?: (input: LlmInput) => unknown) {
       const answer = override(input);
       if (answer !== undefined) return answer;
     }
-    if (step === "pretranslate") return pretranslateAnswer(input);
+    if (step === "pov") return povAnswer(input);
     if (step === "translate-text") return translateAnswer(input);
     if (step === "translate-title") return titleAnswer(input);
     return scriptedHandler(input);
@@ -109,7 +101,7 @@ function setup(override?: (input: LlmInput) => unknown) {
     glossaries,
     analyses,
     reports,
-    steps: { pretranslate: step, translateText: step, translateTitle: step },
+    steps: { pov: step, translateText: step, translateTitle: step },
     limits: LIMITS,
   };
   const glossaryStage = (chapterId = "c1") =>
@@ -131,44 +123,51 @@ describe("翻譯流程", () => {
     expect((error as PipelineError).kind).toBe("glossary-not-done");
   });
 
-  it("流程五 → 流程六：視角存叫法、暫時術語過濾、章節術語先翻的先算、譯文對齊寫出", async () => {
+  it("視角 → 翻譯：視角存叫法、每個小塊附前文與後文、譯文對齊寫出", async () => {
     const { deps, calls, glossaryStage, analyses, novels, reports } = setup();
     await glossaryStage();
     const report = await processTranslation(deps, args);
 
-    // 流程五
-    expect(report.pretranslate?.pov).toEqual([{ start: 0, person: "first", narrator: "나현이" }]);
-    expect(report.pretranslate?.tempTerms).toEqual([{ source: "형", kind: "address", note: "主角對某人的稱呼", count: 3 }]);
-    expect(report.pretranslate?.chunks[0]?.tempTermsRejected.map((r) => [r.source, r.reason])).toEqual([
-      ["상태창", "in-glossary"],
-      ["대답", "too-few"],
-    ]);
-    expect(calls("pretranslate")).toHaveLength(1);
-    const preMessage = calls("pretranslate")[0]?.messages[0]?.content ?? "";
-    expect(preMessage).not.toContain("娜賢"); // 不附譯名
+    // 視角
+    expect(report.pov?.pov).toEqual([{ start: 0, person: "first", narrator: "나현이" }]);
+    expect(calls("pov")).toHaveLength(1);
+    const povMessage = calls("pov")[0]?.messages[0]?.content ?? "";
+    expect(povMessage).not.toContain("娜賢"); // 不附譯名
+    expect(povMessage).not.toContain("術語");
 
-    // 流程六：4 個小塊依序
+    // 翻譯：4 個小塊依序
     const tt = calls("translate-text");
     expect(tt).toHaveLength(4);
     const first = tt[0]?.messages[0]?.content ?? "";
     expect(first).toContain("第一人稱，「我」是 나현이（譯名：娜賢");
     expect(first).not.toContain("1화"); // 標題不送給模型
-    expect(first).toContain("【本章需要統一、還沒有譯法的詞】\n형（稱呼：主角對某人的稱呼）");
+    expect(first).not.toContain("【前文"); // 第一個小塊沒有前文
+    // 後文：這個小塊之後的原文，不含 skip
+    expect(section(first, "【後文（還沒翻譯，只供參考，不要翻譯、不要輸出）】\n")).toBe(
+      "형은 대답하지 않았다.\n\n나현이는 다시 형을 불렀다.\n\n상태창이 열렸다.",
+    );
+    expect(first).not.toContain("本章");
     const second = tt[1]?.messages[0]?.content ?? "";
-    expect(second).toContain("【本章已定的譯法】\n형→大哥");
-    expect(second).not.toContain("還沒有譯法的詞");
     expect(second).toContain("原文：나현이는 형을 불렀다.\n譯文：譯1大哥娜賢"); // 前文
+    expect(section(second, "【後文（還沒翻譯，只供參考，不要翻譯、不要輸出）】\n")).toBe("나현이는 다시 형을 불렀다.\n\n상태창이 열렸다.");
+    const last = tt[3]?.messages[0]?.content ?? "";
+    expect(last).not.toContain("【後文"); // 最後一個小塊沒有後文
+    expect(section(last, "【前文（已翻譯，只供參考，不要輸出）】\n")).toContain("譯文：譯4大哥娜賢");
 
-    expect(report.translateText?.chapterTerms).toEqual([{ source: "형", translation: "大哥", chunk: 0 }]);
-    expect(report.translateText?.undecided).toEqual([]);
     expect(report.translateText?.chunks.map((c) => c.lines)).toEqual([1, 1, 1, 1]); // 標題不翻
+    expect(report.translateText?.chunks.map((c) => c.context)).toEqual([
+      { before: 0, after: 3 },
+      { before: 1, after: 2 },
+      { before: 2, after: 1 },
+      { before: 3, after: 0 },
+    ]);
     // 狀態視窗沒被用到 → 一致性報告
     expect(report.translateText?.chunks[3]?.inconsistencies).toEqual([
       { source: "상태창", expected: "狀態視窗", kind: "glossary" },
     ]);
 
     expect(await novels.getTranslation("novel-t", "c1")).toEqual([
-      { title: "題0" }, // 流程七填上
+      { title: "題0" }, // 標題流程填上
       { paragraph: "譯1大哥娜賢" },
       { paragraph: "譯2大哥" },
       { skip: "***" },
@@ -178,14 +177,14 @@ describe("翻譯流程", () => {
     const analysis = await analyses.get("novel-t", "c1");
     expect(analysis?.translate?.completedAt).toBeDefined();
     expect(analysis?.translate?.chunksDone).toBe(4);
-    expect(await reports.get("novel-t", "c1", "pretranslate")).toBeDefined();
+    expect(await reports.get("novel-t", "c1", "pov")).toBeDefined();
     expect(await reports.get("novel-t", "c1", "translate-text")).toBeDefined();
 
     const again = await processTranslation(deps, args).catch((e: unknown) => e);
     expect((again as PipelineError).kind).toBe("already-done");
   });
 
-  it("流程七：前一章標題要先翻；附前一章標題雙語、包含標題的內文排第一並標明、命中的詞", async () => {
+  it("標題：前一章標題要先翻；附前一章標題雙語、包含標題的內文排第一並標明、命中的詞", async () => {
     const { deps, calls, glossaryStage, novels } = setup();
     await glossaryStage("c1");
     await glossaryStage("c2");
@@ -194,7 +193,7 @@ describe("翻譯流程", () => {
     // 前一章的標題還沒翻：一開始就擋下來，不跑任何階段
     const blocked = await processTranslation(deps, c2).catch((e: unknown) => e);
     expect((blocked as PipelineError).kind).toBe("previous-not-done");
-    expect(calls("pretranslate")).toHaveLength(0);
+    expect(calls("pov")).toHaveLength(0);
 
     const first = await processTranslation(deps, args);
     expect(first.translateTitle).toMatchObject({ skipped: false, previousTitles: [], titles: [{ index: 0, source: "1화", translation: "題0" }] });
@@ -214,11 +213,11 @@ describe("翻譯流程", () => {
     expect((await novels.getTranslation("novel-t", "c2"))?.[0]).toEqual({ title: "題0" });
   });
 
-  it("翻譯中途失敗：已完成的小塊留著，再執行從斷掉的小塊繼續，章節術語不變", async () => {
+  it("翻譯中途失敗：已完成的小塊留著，再執行從斷掉的小塊繼續，前文來自存檔", async () => {
     let failOnce = true;
     const { deps, calls, glossaryStage, analyses } = setup((input) => {
       const user = input.messages[0]?.content ?? "";
-      if (input.meta?.step === "translate-text" && failOnce && user.includes("[4] ")) {
+      if (input.meta?.step === "translate-text" && failOnce && section(user, "【要翻譯的文本】\n").includes("[4] ")) {
         failOnce = false;
         return new Error("連線中斷");
       }
@@ -232,36 +231,44 @@ describe("翻譯流程", () => {
     expect((error as StageFailedError).unit).toEqual({ index: 2, total: 4 });
     expect((await analyses.get("novel-t", "c1"))?.translate?.chunksDone).toBe(2);
     expect(await translationStatus(deps, args)).toEqual([
-      { stage: "pretranslate", completed: true, hasReport: true },
+      { stage: "pov", completed: true, hasReport: true },
       { stage: "translate-text", completed: false, hasReport: false, progress: { chunksDone: 2 } },
       { stage: "translate-title", completed: false, hasReport: false },
     ]);
 
     const report = await processTranslation(deps, args);
-    expect(report.alreadyCompleted).toEqual(["pretranslate"]);
+    expect(report.alreadyCompleted).toEqual(["pov"]);
     expect(report.translateText?.resumedFrom).toBe(2);
     expect(report.translateText?.chunks.map((c) => c.chunk)).toEqual([2, 3]);
-    expect(calls("pretranslate")).toHaveLength(1);
+    expect(calls("pov")).toHaveLength(1);
     const resumed = calls("translate-text").at(-2)?.messages[0]?.content ?? "";
-    expect(resumed).toContain("형→大哥");
-    expect(resumed).toContain("譯文：譯2大哥"); // 前文來自存檔
+    expect(resumed).toContain("譯文：譯1大哥娜賢"); // 前文來自存檔
+    expect(resumed).toContain("譯文：譯2大哥");
+  });
+
+  it("沒有指定上限時，翻譯的小塊是 500 字（詞表流程的小塊不受影響）", async () => {
+    const { deps, glossaryStage, analyses } = setup();
+    await glossaryStage();
+    const { limits: _limits, ...withoutLimits } = deps;
+    await processTranslation(withoutLimits, args);
+    expect((await analyses.get("novel-t", "c1"))?.translate?.limits).toEqual({ bigMaxChars: 10_000, smallMaxChars: 500 });
   });
 
   it("單獨管理：順序、重跑、重設", async () => {
     const { deps, glossaryStage, analyses, calls } = setup();
     await glossaryStage();
-    const stage = (s: "pretranslate" | "translate-text" | "translate-title", rerun?: boolean) =>
+    const stage = (s: "pov" | "translate-text" | "translate-title", rerun?: boolean) =>
       runTranslationStage(deps, { ...args, stage: s, ...(rerun !== undefined && { rerun }) }).catch((e: unknown) => e);
 
     expect(((await stage("translate-text")) as PipelineError).kind).toBe("stage-order");
     expect(((await stage("translate-title")) as PipelineError).kind).toBe("stage-order");
-    await stage("pretranslate");
-    expect(((await stage("pretranslate")) as PipelineError).kind).toBe("already-done");
-    await stage("pretranslate", true); // 翻譯還沒開始，可以重跑
-    expect(calls("pretranslate")).toHaveLength(2);
+    await stage("pov");
+    expect(((await stage("pov")) as PipelineError).kind).toBe("already-done");
+    await stage("pov", true); // 翻譯還沒開始，可以重跑
+    expect(calls("pov")).toHaveLength(2);
 
     await stage("translate-text");
-    expect(((await stage("pretranslate", true)) as PipelineError).kind).toBe("later-stages-done");
+    expect(((await stage("pov", true)) as PipelineError).kind).toBe("later-stages-done");
 
     // 完成後重跑翻譯：從頭翻
     await stage("translate-text", true);
@@ -271,16 +278,16 @@ describe("翻譯流程", () => {
     await stage("translate-title");
     expect(((await stage("translate-text", true)) as PipelineError).kind).toBe("later-stages-done");
     expect(await resetTranslationStage(deps, { ...args, stage: "translate-title" })).toEqual({
-      stages: ["pretranslate", "translate-text"],
+      stages: ["pov", "translate-text"],
     });
     await stage("translate-title");
 
     // 重設翻譯正文：連同標題一起清
-    expect(await resetTranslationStage(deps, { ...args, stage: "translate-text" })).toEqual({ stages: ["pretranslate"] });
+    expect(await resetTranslationStage(deps, { ...args, stage: "translate-text" })).toEqual({ stages: ["pov"] });
     expect((await analyses.get("novel-t", "c1"))?.title).toBeUndefined();
     expect((await analyses.get("novel-t", "c1"))?.translate).toBeUndefined();
     // 重設分析：整個分析檔刪除
-    expect(await resetTranslationStage(deps, { ...args, stage: "pretranslate" })).toEqual({ stages: [] });
+    expect(await resetTranslationStage(deps, { ...args, stage: "pov" })).toEqual({ stages: [] });
     expect(await analyses.get("novel-t", "c1")).toBeUndefined();
   });
 });

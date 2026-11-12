@@ -30,6 +30,8 @@ export const FLOW_PROFILES = {
   "translate-terms": "translate-terms",
   pov: "pov",
   "translate-text": "translate-text",
+  check: "check-consistency",
+  revise: "revise-text",
   "translate-title": "translate-title",
 } as const;
 
@@ -116,6 +118,8 @@ export const profileOverridesSchema = z
     "translate-terms": stepOverrideSchema.optional(),
     pov: stepOverrideSchema.optional(),
     "translate-text": stepOverrideSchema.optional(),
+    check: stepOverrideSchema.optional(),
+    revise: stepOverrideSchema.optional(),
     "translate-title": stepOverrideSchema.optional(),
   })
   .strict();

@@ -26,7 +26,7 @@ import { LlmError } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import type { TraceStore } from "../ports/trace-store";
-import type { WordMemory } from "../ports/word-memory";
+import { type WordMemory, WordMemoryError } from "../ports/word-memory";
 
 export interface ApiDeps {
   novels: NovelStore;
@@ -136,6 +136,8 @@ export function describeError(error: unknown): {
     if (cause.kind === "aborted") return make(499 as ContentfulStatusCode, code, cause.message);
     return make(502, code, cause.message);
   }
+
+  if (cause instanceof WordMemoryError) return make(502, "word_memory_unavailable", cause.message);
 
   return make(500, "internal_error", "內部錯誤");
 }

@@ -132,14 +132,20 @@ class NovelMemory:
         挑詞向量最像的 top 段。exclude_words（詞表裡的人名、術語）在查詢段落和前文段落都按位置扣掉：
         跟它們重疊的名詞不查、也不算出現過。前文沒出現過的詞不列出。
         """
-        past = [p for p in self.paragraphs.values() if p.order < before]
-        # 前文裡每個詞的出現：詞 → [(段落, 向量)]
-        occurrences: dict[str, list[tuple[Paragraph, np.ndarray]]] = {}
-        for p in past:
-            spans = spans_of(p.source, exclude_words)
-            for noun in self.features.get(p.source):
-                if not overlaps(noun, spans):
-                    occurrences.setdefault(noun.word, []).append((p, noun.vector))
+        # 前文裡每個詞的出現：詞 → [(段落, 名詞)]
+        occurrences: dict[str, list[tuple[Paragraph, Noun]]] = {}
+        for p in self.paragraphs.values():
+            if p.order < before:
+                for noun in self.features.get(p.source):
+                    occurrences.setdefault(noun.word, []).append((p, noun))
+
+        # 前文段落裡要扣掉的位置：只有真的被拿來比的段落才算，算過的留著
+        past_spans: dict[str, list[tuple[int, int]]] = {}
+
+        def excluded_in_past(p: Paragraph, noun: Noun) -> bool:
+            if p.key not in past_spans:
+                past_spans[p.key] = spans_of(p.source, exclude_words)
+            return overlaps(noun, past_spans[p.key])
 
         results = []
         for source in sources:
@@ -150,8 +156,10 @@ class NovelMemory:
                     continue
                 seen.add(noun.word)
                 best: dict[str, tuple[float, Paragraph]] = {}  # 一個段落裡出現多次時取最像的那次
-                for p, vector in occurrences.get(noun.word, []):
-                    sim = float(vector @ noun.vector)
+                for p, past_noun in occurrences.get(noun.word, []):
+                    if excluded_in_past(p, past_noun):
+                        continue
+                    sim = float(past_noun.vector @ noun.vector)
                     if p.key not in best or sim > best[p.key][0]:
                         best[p.key] = (sim, p)
                 if not best:

@@ -6,7 +6,7 @@ import { type Character, type Glossary, findHits, hasSource } from "../core/glos
 import { itemsText, quoteIn } from "../core/text";
 import type { Message, Usage } from "../ports/llm";
 import { describeGender } from "./translate-words";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 
 // 流程五：翻譯前分析（文檔 05 §3）。讀一個大塊（通常就是整章），
 // 標出敘述視角，並提取「這章內需要統一譯法」的暫時術語（只提取不翻譯）。

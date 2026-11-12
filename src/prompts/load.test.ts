@@ -44,13 +44,15 @@ describe("loadPrompt", () => {
     await expect(loadPrompt(dir, "step", "a/b")).rejects.toThrow("不合法");
   });
 
-  it("專案內四個流程的 prompt 都存在，且說明了各自的輸出欄位", async () => {
+  it("專案內詞表流程的 prompt 都存在，且說明了各自的輸出欄位", async () => {
     const promptsDir = fileURLToPath(new URL("../../prompts", import.meta.url));
     const expected: Record<string, string[]> = {
-      "extract-glossary": ["terms", "characters"],
+      "extract-names": ["characters"],
+      "extract-terms": ["terms"],
       "classify-characters": ["same", "evidence"],
       "merge-characters": ["same", "genders", "evidence"],
-      "translate-words": ["translations", "source", "translation"],
+      "translate-names": ["translations", "source", "translation"],
+      "translate-terms": ["translations", "source", "translation"],
     };
     for (const [step, words] of Object.entries(expected)) {
       const text = await loadPrompt(promptsDir, step);

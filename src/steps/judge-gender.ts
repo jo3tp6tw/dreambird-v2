@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Character, Gender } from "../core/glossary";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 
 // 合併的當下：要併在一起的兩邊，性別一邊是男、一邊是女。
 // 拿「這次合併的原文依據」判斷：真的是同一個人嗎？是的話，合併之後該用哪個性別（例如角色中途變性或換了身體）。

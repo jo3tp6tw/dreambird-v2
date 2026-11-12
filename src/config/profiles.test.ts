@@ -20,15 +20,15 @@ describe("每個步驟單獨設定", () => {
     const profiles = applyOverrides(
       defaults(),
       parseProfileOverrides({
-        extract: { model: "big/model", maxTokens: 64000, reasoning: { effort: "medium" }, promptVariant: "claude", timeoutMs: 900000 },
-        translate: { temperature: 0.7, reasoning: null, retry: { maxAttempts: 5, baseDelayMs: 10, maxDelayMs: 100 } },
+        "extract-names": { model: "big/model", maxTokens: 64000, reasoning: { effort: "medium" }, promptVariant: "claude", timeoutMs: 900000 },
+        "translate-terms": { temperature: 0.7, reasoning: null, retry: { maxAttempts: 5, baseDelayMs: 10, maxDelayMs: 100 } },
       }),
     );
-    const extract = findProfile(profiles, "extract-glossary");
+    const extract = findProfile(profiles, "extract-names");
     expect(extract).toMatchObject({ model: "big/model", promptVariant: "claude", timeoutMs: 900000 });
     expect(extract.options).toMatchObject({ maxTokens: 64000, reasoning: { effort: "medium" }, temperature: 0 });
 
-    const translate = findProfile(profiles, "translate-words");
+    const translate = findProfile(profiles, "translate-terms");
     expect(translate.model).toBe("default/model");
     expect(translate.options).not.toHaveProperty("reasoning"); // null = 不送 reasoning
     expect(translate.options.temperature).toBe(0.7);
@@ -41,16 +41,16 @@ describe("每個步驟單獨設定", () => {
   it("不改動傳入的 profile", () => {
     const original = defaults();
     const before = structuredClone(original);
-    applyOverrides(original, { extract: { maxTokens: 5 } });
+    applyOverrides(original, { "extract-names": { maxTokens: 5 } });
     expect(original).toEqual(before);
   });
 
   it("拒絕未知的步驟、未知的欄位、不合法的值", () => {
     expect(() => parseProfileOverrides({ nope: {} })).toThrow(/步驟設定檔格式有誤/);
-    expect(() => parseProfileOverrides({ extract: { unknown: 1 } })).toThrow();
-    expect(() => parseProfileOverrides({ extract: { maxTokens: -1 } })).toThrow();
-    expect(() => parseProfileOverrides({ extract: { reasoning: { effort: "ultra" } } })).toThrow();
-    expect(() => parseProfileOverrides({ extract: { retry: { maxAttempts: 0, baseDelayMs: 1, maxDelayMs: 1 } } })).toThrow();
+    expect(() => parseProfileOverrides({ "extract-names": { unknown: 1 } })).toThrow();
+    expect(() => parseProfileOverrides({ "extract-names": { maxTokens: -1 } })).toThrow();
+    expect(() => parseProfileOverrides({ "extract-names": { reasoning: { effort: "ultra" } } })).toThrow();
+    expect(() => parseProfileOverrides({ "extract-names": { retry: { maxAttempts: 0, baseDelayMs: 1, maxDelayMs: 1 } } })).toThrow();
   });
 });
 
@@ -60,7 +60,7 @@ describe("polystrata（本機）", () => {
   it("預設 profile 用 polystrata 的 options，沒有快取欄位", () => {
     const profiles = local();
     expect(new Set(profiles.map((p) => p.provider))).toEqual(new Set(["polystrata"]));
-    expect(findProfile(profiles, "extract-glossary").options).toEqual({
+    expect(findProfile(profiles, "extract-names").options).toEqual({
       maxTokens: 1000,
       temperature: 0,
       reasoningEffort: "high",
@@ -71,16 +71,16 @@ describe("polystrata（本機）", () => {
     const profiles = applyOverrides(
       local(),
       parseProfileOverrides({
-        extract: { reasoning: { effort: "minimal" }, maxTokens: 64 },
-        translate: { reasoning: null },
+        "extract-names": { reasoning: { effort: "minimal" }, maxTokens: 64 },
+        "translate-terms": { reasoning: null },
       }),
     );
-    expect(findProfile(profiles, "extract-glossary").options).toMatchObject({ reasoningEffort: "low", maxTokens: 64 });
-    expect(findProfile(profiles, "translate-words").options).not.toHaveProperty("reasoningEffort");
+    expect(findProfile(profiles, "extract-names").options).toMatchObject({ reasoningEffort: "low", maxTokens: 64 });
+    expect(findProfile(profiles, "translate-terms").options).not.toHaveProperty("reasoningEffort");
   });
 
   it("OpenRouter 專屬的 provider 路由偏好用在 polystrata 上要明確失敗", () => {
-    expect(() => applyOverrides(local(), { extract: { provider: { sort: "price" } } })).toThrow("openrouter");
+    expect(() => applyOverrides(local(), { "extract-names": { provider: { sort: "price" } } })).toThrow("openrouter");
   });
 });
 
@@ -145,7 +145,7 @@ describe("PROFILES_FILE（啟動時載入）", () => {
     await expect(composeApp(env({ PROFILES_FILE: bad }))).rejects.toThrow("不是合法的 JSON");
 
     const wrong = path.join(dir, "wrong.json");
-    await writeFile(wrong, JSON.stringify({ extract: { maxTokens: "many" } }));
+    await writeFile(wrong, JSON.stringify({ "extract-names": { maxTokens: "many" } }));
     await expect(composeApp(env({ PROFILES_FILE: wrong }))).rejects.toThrow("格式有誤");
   });
 });

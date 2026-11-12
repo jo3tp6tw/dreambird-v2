@@ -24,7 +24,7 @@ function setup(handler: (input: Parameters<typeof scriptedHandler>[0]) => unknow
   const deps: PipelineDeps = {
     novels: createFsNovelStore(root),
     glossaries: createFsGlossaryStore(root),
-    steps: { extract: step, classify: step, merge: step, translate: step },
+    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step },
   };
   const calls = (name: string) => model.calls.filter((c) => c.meta?.step === name);
   const glossaryOnDisk = async () =>
@@ -35,21 +35,24 @@ function setup(handler: (input: Parameters<typeof scriptedHandler>[0]) => unknow
 const run = (deps: PipelineDeps, chapterId: string) => processChapter(deps, { novelId: "novel-a", chapterId });
 
 describe("一章的完整流程", () => {
-  it("第 1 章：四個階段依序完成，詞表存檔，進度記錄", async () => {
+  it("第 1 章：六個階段依序完成，詞表存檔，進度記錄", async () => {
     const { deps, glossaryOnDisk } = setup();
     const report = await run(deps, "c1");
 
     expect(report.alreadyCompleted).toEqual([]);
-    expect(report.extract?.chunks[0]?.added).toEqual({ terms: ["상태창"], characters: ["나현이"] });
+    expect(report.extractNames?.chunks[0]?.added).toEqual({ terms: [], characters: ["나현이"] });
+    expect(report.extractTerms?.chunks[0]?.added).toEqual({ terms: ["상태창"], characters: [] });
     expect(report.classify?.candidateGroups).toBe(0);
-    expect(report.translate?.chunks.flatMap((c) => c.translated.map((t) => t.source)).sort()).toEqual(["나현이", "상태창"]);
-    expect(report.translate?.untranslated).toEqual([]);
+    expect(report.translateNames?.chunks.flatMap((c) => c.translated.map((t) => t.source))).toEqual(["나현이"]);
+    expect(report.translateTerms?.chunks.flatMap((c) => c.translated.map((t) => t.source))).toEqual(["상태창"]);
+    expect(report.translateNames?.untranslated).toEqual([]);
+    expect(report.translateTerms?.untranslated).toEqual([]);
     expect(report.usage.inputTokens).toBeGreaterThan(0);
 
     const g = await glossaryOnDisk();
     expect(g.terms).toEqual([{ source: "상태창", translation: "狀態視窗", firstChapter: "c1" }]);
     expect(g.characters[0]?.forms).toEqual([{ source: "나현이", translation: "娜賢", firstChapter: "c1" }]);
-    expect(g.chapters.c1?.stages).toEqual(["extract", "classify", "merge", "translate"]);
+    expect(g.chapters.c1?.stages).toEqual(["extract-names", "extract-terms", "classify", "merge", "translate-names", "translate-terms"]);
   });
 
   it("第 2 章：新出現的 백나현 被歸到第 1 章的 나현이 底下，譯名參考同角色的叫法，性別有依據", async () => {
@@ -69,8 +72,8 @@ describe("一章的完整流程", () => {
     // 流程三：性別
     expect(report.merge?.chunks[0]?.genders).toEqual([{ id: "p1", gender: "female" }]);
 
-    // 流程四：백나현 的翻譯請求裡帶有同角色 나현이 的譯名
-    const translateMessage = calls("translate-words").at(-1)?.messages[0]?.content ?? "";
+    // 人名譯名：백나현 的翻譯請求裡帶有同角色 나현이 的譯名
+    const translateMessage = calls("translate-names").at(-1)?.messages[0]?.content ?? "";
     expect(translateMessage).toContain("백나현（人名）｜性別：女（推測）｜同一角色的其他叫法：나현이→娜賢");
 
     const g = await glossaryOnDisk();
@@ -94,8 +97,9 @@ describe("一章的完整流程", () => {
 
     expect(calls("classify-characters")).toHaveLength(before);
     expect(report.classify?.candidateGroups).toBe(0);
-    expect(report.extract?.chunks[0]?.added).toEqual({ terms: [], characters: [] }); // 백나현 已收錄
-    expect(report.translate?.chunks.every((c) => c.skipped)).toBe(true);
+    expect(report.extractNames?.chunks[0]?.added).toEqual({ terms: [], characters: [] }); // 백나현 已收錄
+    expect(report.translateNames?.chunks.every((c) => c.skipped)).toBe(true);
+    expect(report.translateTerms?.chunks.every((c) => c.skipped)).toBe(true);
   });
 });
 
@@ -143,7 +147,7 @@ describe("呼叫紀錄的情境", () => {
     const contexts = model.calls.map((c) => c.meta?.context);
     expect(contexts.every((c) => c?.novelId === "novel-a" && c?.chapterId === "c1")).toBe(true);
     expect(new Set(contexts.map((c) => c?.runId)).size).toBe(1);
-    expect(contexts.map((c) => c?.stage)).toEqual(["extract", "merge", "translate"]);
+    expect(contexts.map((c) => c?.stage)).toEqual(["extract-names", "extract-terms", "merge", "translate-names", "translate-terms"]);
     expect(contexts[0]).toMatchObject({ unitIndex: 0, unitTotal: 1 });
   });
 
@@ -181,39 +185,40 @@ describe("順序與狀態", () => {
   it("某個階段失敗：前面的階段保留，錯誤指出是哪個階段；重跑從失敗的階段繼續", async () => {
     let failTranslate = true;
     const { deps, calls, glossaryOnDisk } = setup((input) => {
-      if (input.meta?.step === "translate-words" && failTranslate) return new LlmError("額度不足", "quota", "p");
+      if (input.meta?.step === "translate-terms" && failTranslate) return new LlmError("額度不足", "quota", "p");
       return scriptedHandler(input);
     });
 
     const error = await run(deps, "c1").catch((e) => e);
     expect(error).toBeInstanceOf(StageFailedError);
-    expect(error.stage).toBe("translate");
+    expect(error.stage).toBe("translate-terms");
     expect(error.cause).toBeInstanceOf(LlmError);
 
     const partial = await glossaryOnDisk();
-    expect(partial.chapters.c1?.stages).toEqual(["extract", "classify", "merge"]);
+    expect(partial.chapters.c1?.stages).toEqual(["extract-names", "extract-terms", "classify", "merge", "translate-names"]);
     expect(partial.terms[0]?.translation).toBeUndefined();
 
     failTranslate = false;
-    const extractCalls = calls("extract-glossary").length;
+    const extractCalls = calls("extract-names").length;
     const report = await run(deps, "c1");
-    expect(report.alreadyCompleted).toEqual(["extract", "classify", "merge"]);
-    expect(report.extract).toBeUndefined();
-    expect(calls("extract-glossary")).toHaveLength(extractCalls); // 沒有重跑
-    expect((await glossaryOnDisk()).chapters.c1?.stages).toHaveLength(4);
+    expect(report.alreadyCompleted).toEqual(["extract-names", "extract-terms", "classify", "merge", "translate-names"]);
+    expect(report.extractNames).toBeUndefined();
+    expect(calls("extract-names")).toHaveLength(extractCalls); // 沒有重跑
+    expect((await glossaryOnDisk()).chapters.c1?.stages).toHaveLength(6);
   });
 
   it("模型沒有給某個詞的譯名時，報告列出來，之後出現時仍有機會被翻", async () => {
     const { deps, glossaryOnDisk } = setup((input) => {
       const answer = scriptedAnswer(input.meta?.step as never, input) as { translations?: { source: string }[] };
-      if (input.meta?.step === "translate-words") {
+      if (input.meta?.step === "translate-names") {
         return { translations: (answer.translations ?? []).filter((t) => t.source !== "나현이") };
       }
       return answer;
     });
     const report = await run(deps, "c1");
-    expect(report.translate?.untranslated).toEqual(["나현이"]);
-    expect((await glossaryOnDisk()).chapters.c1?.stages).toHaveLength(4);
+    expect(report.translateNames?.untranslated).toEqual(["나현이"]);
+    expect(report.translateTerms?.untranslated).toEqual([]);
+    expect((await glossaryOnDisk()).chapters.c1?.stages).toHaveLength(6);
   });
 });
 
@@ -221,12 +226,16 @@ describe("證據檢查", () => {
   it("模型捏造的依據與詞會被丟棄，不會進詞表", async () => {
     const { deps, glossaryOnDisk } = setup((input) => {
       const step = input.meta?.step;
-      if (step === "extract-glossary") return { terms: ["없는 용어"], characters: ["나현이"] };
+      if (step === "extract-names") return { characters: ["나현이"] };
+      if (step === "extract-terms") return { terms: ["없는 용어", "나현이"] };
       if (step === "merge-characters") return { same: [], genders: [{ id: "p1", gender: "male", evidence: "문장이 아니다" }] };
       return scriptedHandler(input);
     });
     const report = await run(deps, "c1");
-    expect(report.extract?.chunks[0]?.dropped).toEqual([{ kind: "term", value: "없는 용어", reason: "not-in-text" }]);
+    expect(report.extractTerms?.chunks[0]?.dropped).toEqual([
+      { kind: "term", value: "없는 용어", reason: "not-in-text" },
+      { kind: "term", value: "나현이", reason: "is-name" }, // 人名提取已經收了，術語提取不能再收
+    ]);
     expect(report.merge?.chunks[0]?.rejected).toEqual([{ kind: "gender", ids: ["p1"], reason: "evidence-not-found" }]);
     const g = await glossaryOnDisk();
     expect(g.terms).toEqual([]);
@@ -263,7 +272,7 @@ describe("合併的當下性別一男一女", () => {
       }
       return scriptedHandler(input);
     });
-    deps.steps.gender = deps.steps.extract;
+    deps.steps.gender = deps.steps.extractNames;
     await run(deps, "c1");
     await run(deps, "c2");
     const report = await run(deps, "c3");

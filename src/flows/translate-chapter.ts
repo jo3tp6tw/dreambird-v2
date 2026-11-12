@@ -17,7 +17,7 @@ import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
-import type { StepDeps } from "../steps/extract-glossary";
+import type { StepDeps } from "../steps/step";
 import {
   type AcceptedTempTerm,
   type PovNote,

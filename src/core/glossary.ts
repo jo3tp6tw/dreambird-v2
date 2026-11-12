@@ -5,11 +5,18 @@ import { DEFAULT_FUZZY, type FuzzyOptions, similar } from "./fuzzy";
 //
 // - 術語：一個詞一筆，之後有譯名。
 // - 角色：一個角色 = 一個人，底下有多個「叫法」（全名、只叫名字、暱稱…），每個叫法各有自己的譯名。
-//   流程一收進來的每個人名先各自成為一個角色，之後由流程二、三歸成同一個。
+//   提取人名時收進來的每個人名先各自成為一個角色，之後由分類、合併歸成同一個。
 // - 性別：男、女、不明。由多筆證據（票）累積，不明代表沒有證據或證據互相矛盾。
 // - 進度：每一章完成了哪些流程。
 
-export const STAGES = ["extract", "classify", "merge", "translate"] as const;
+export const STAGES = [
+  "extract-names",
+  "extract-terms",
+  "classify",
+  "merge",
+  "translate-names",
+  "translate-terms",
+] as const;
 export type Stage = (typeof STAGES)[number];
 
 const termSchema = z
@@ -146,7 +153,7 @@ export function applyGenderJudgment(glossary: Glossary, id: string, judgment: { 
   return next;
 }
 
-// ---------- 流程一：加入提取的詞 ----------
+// ---------- 流程一、二：加入提取的詞 ----------
 
 export interface Extraction {
   terms: string[];
@@ -210,7 +217,7 @@ export function findHits(glossary: Glossary, text: string): WordHits {
   };
 }
 
-// ---------- 流程二、三：歸組 ----------
+// ---------- 流程三、四：歸組 ----------
 
 export type MergeRefusal = "unknown-id" | "too-few" | "different-person";
 
@@ -316,7 +323,7 @@ export function candidateGroups(
   return [...groups.values()].filter((ids) => ids.length >= 2 && ids.some((id) => newIds.has(id)));
 }
 
-// ---------- 流程四：譯名 ----------
+// ---------- 流程五、六：譯名 ----------
 
 export interface Word {
   source: string;

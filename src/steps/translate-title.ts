@@ -3,7 +3,7 @@ import type { ChapterTerm, TempTerm, TranslatedLine } from "../core/analysis";
 import { type RelatedParagraph, relatedParagraphs } from "../core/bm25";
 import type { Glossary } from "../core/glossary";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 import {
   MAX_ALIGN_ATTEMPTS,
   MisalignedOutputError,

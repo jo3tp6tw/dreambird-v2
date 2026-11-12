@@ -17,7 +17,7 @@ import type { TranslationDeps } from "../flows/translate-chapter";
 import type { LlmAdapter, LlmModel } from "../ports/llm";
 import type { TraceStore } from "../ports/trace-store";
 import { loadPrompt } from "../prompts/load";
-import type { StepDeps } from "../steps/extract-glossary";
+import type { StepDeps } from "../steps/step";
 import type { Env } from "./env";
 import {
   FLOW_PROFILES,
@@ -111,11 +111,13 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
   };
 
   const steps: PipelineDeps["steps"] & TranslationDeps["steps"] = {
-    extract: await stepDeps("extract"),
+    extractNames: await stepDeps("extract-names"),
+    extractTerms: await stepDeps("extract-terms"),
     classify: await stepDeps("classify"),
     merge: await stepDeps("merge"),
     gender: await stepDeps("gender"),
-    translate: await stepDeps("translate"),
+    translateNames: await stepDeps("translate-names"),
+    translateTerms: await stepDeps("translate-terms"),
     pretranslate: await stepDeps("pretranslate"),
     translateText: await stepDeps("translate-text"),
     translateTitle: await stepDeps("translate-title"),

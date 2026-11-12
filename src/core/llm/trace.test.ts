@@ -6,7 +6,7 @@ import { createFakeModel } from "../../testing/fake-model";
 import { compose, withRetry } from "./middleware";
 import { type TraceTarget, withTrace } from "./trace";
 
-const context = { novelId: "n", chapterId: "c1", stage: "translate", runId: "r1", unitIndex: 2, unitTotal: 5 };
+const context = { novelId: "n", chapterId: "c1", stage: "translate-terms", runId: "r1", unitIndex: 2, unitTotal: 5 };
 const input = {
   system: "SYSTEM 內容",
   messages: [{ role: "user" as const, content: "USER 內容" }],
@@ -30,7 +30,7 @@ describe("withTrace", () => {
     expect([novelId, chapterId]).toEqual(["n", "c1"]);
     expect(entry).toMatchObject({
       runId: "r1",
-      stage: "translate",
+      stage: "translate-terms",
       unit: { index: 2, total: 5 },
       step: "translate-words",
       profile,
@@ -110,7 +110,7 @@ describe("withTrace", () => {
     const { targets, sink } = collect();
     const model = withTrace(sink, profile)(createFakeModel(["ok"]));
     await model.generate({ ...input, meta: { context: { novelId: "n", chapterId: "c1", stage: "nope", runId: "r" } } });
-    await model.generate({ ...input, meta: { context: { chapterId: "c1", stage: "extract", runId: "r" } } });
+    await model.generate({ ...input, meta: { context: { chapterId: "c1", stage: "extract-names", runId: "r" } } });
     expect(targets).toHaveLength(0);
   });
 

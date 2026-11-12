@@ -10,7 +10,13 @@ export const SCRIPT = {
   translations: { 나현이: "娜賢", 백나현: "白娜賢", 상태창: "狀態視窗" } as Record<string, string>,
 };
 
-export type StepName = "extract-glossary" | "classify-characters" | "merge-characters" | "translate-words";
+export type StepName =
+  | "extract-names"
+  | "extract-terms"
+  | "classify-characters"
+  | "merge-characters"
+  | "translate-names"
+  | "translate-terms";
 
 function lineWith(text: string, needle: string): string | undefined {
   return text.split("\n").find((l) => l.includes(needle));
@@ -24,11 +30,11 @@ function sectionAfter(text: string, marker: string): string {
 export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
 
-  if (step === "extract-glossary") {
+  if (step === "extract-names" || step === "extract-terms") {
     const known = user.includes("【文本】") ? user.slice(0, user.indexOf("【文本】")) : "";
     const text = sectionAfter(user, "【文本】");
     const fresh = (w: string) => text.includes(w) && !known.includes(w);
-    return { terms: SCRIPT.terms.filter(fresh), characters: SCRIPT.people.filter(fresh) };
+    return step === "extract-names" ? { characters: SCRIPT.people.filter(fresh) } : { terms: SCRIPT.terms.filter(fresh) };
   }
 
   if (step === "classify-characters") {
@@ -47,7 +53,7 @@ export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
     return { same: [], genders: evidence && id ? [{ id, gender: "female", evidence }] : [] };
   }
 
-  // translate-words
+  // translate-names／translate-terms：清單裡只會有其中一種
   const list = user.slice(0, user.indexOf("【文本】"));
   const translations = list
     .split("\n")
@@ -64,8 +70,9 @@ export function scriptedHandler(input: LlmInput): unknown {
 
 /** HTTP 版（e2e）用：依 json schema 的欄位判斷是哪個步驟。 */
 export function stepFromSchemaKeys(keys: readonly string[]): StepName {
-  if (keys.includes("translations")) return "translate-words";
+  // 人名和術語的譯名步驟格式一樣，劇本的答案也一樣（照清單回答），用哪個名字都可以
+  if (keys.includes("translations")) return "translate-names";
   if (keys.includes("genders")) return "merge-characters";
   if (keys.includes("same")) return "classify-characters";
-  return "extract-glossary";
+  return keys.includes("characters") ? "extract-names" : "extract-terms";
 }

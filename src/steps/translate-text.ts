@@ -4,7 +4,7 @@ import type { IndexedItem } from "../core/chunk";
 import { type Glossary, findCharacterBySource, findHits } from "../core/glossary";
 import { itemsText } from "../core/text";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 import { describePov, numberedBody } from "./pretranslate";
 import { describeGender } from "./translate-words";
 

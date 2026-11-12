@@ -3,7 +3,7 @@ import type { ChapterItem } from "../core/chapter";
 import { type Character, findHits } from "../core/glossary";
 import { itemsText, quoteIn, textLines } from "../core/text";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 
 // 流程三：讀一個小塊的前後文，補上模糊配對找不到的歸組，並判斷性別。
 // 只有文本明確寫出來才算，不確定就不回報；每一筆都要附原文依據，程式檢查依據真的在這個小塊裡。

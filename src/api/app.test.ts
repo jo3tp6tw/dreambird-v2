@@ -27,7 +27,7 @@ function appWith(handler: Parameters<typeof createHandlerModel>[0] = scriptedHan
     novels: createFsNovelStore(root),
     glossaries: createFsGlossaryStore(root),
     reports: createFsReportStore(root),
-    steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
   });
   return { app, model };
@@ -101,12 +101,14 @@ describe("POST 處理一章", () => {
 
     const report = await res.json();
     expect(report.novelId).toBe("novel-a");
-    expect(report.extract.chunks[0].added).toEqual({ terms: ["상태창"], characters: ["나현이"] });
-    expect(report.translate.untranslated).toEqual([]);
+    expect(report.extractNames.chunks[0].added).toEqual({ terms: [], characters: ["나현이"] });
+    expect(report.extractTerms.chunks[0].added).toEqual({ terms: ["상태창"], characters: [] });
+    expect(report.translateNames.untranslated).toEqual([]);
+    expect(report.translateTerms.untranslated).toEqual([]);
 
     const saved = JSON.parse(await readFile(path.join(root, "novel-a", "glossary.json"), "utf8"));
     expect(saved.terms[0]).toMatchObject({ source: "상태창", translation: "狀態視窗" });
-    expect(saved.chapters.c1.stages).toEqual(["extract", "classify", "merge", "translate"]);
+    expect(saved.chapters.c1.stages).toEqual(["extract-names", "extract-terms", "classify", "merge", "translate-names", "translate-terms"]);
   });
 
   it("依序處理第二章：歸組、性別，透過 GET 讀回詞表", async () => {
@@ -138,7 +140,7 @@ describe("POST 處理一章", () => {
   it("請求可以覆寫大小塊上限", async () => {
     const { app } = appWith();
     const res = await app.request(url(), post({ bigMaxChars: 8, smallMaxChars: 6 }));
-    expect((await res.json()).extract.chunks.length).toBeGreaterThan(1);
+    expect((await res.json()).extractNames.chunks.length).toBeGreaterThan(1);
   });
 
   it("不存在的小說或章節 → 404；不安全的 id → 400", async () => {
@@ -174,7 +176,7 @@ describe("POST 處理一章", () => {
     const app = createApp({
       novels: createFsNovelStore(root),
       glossaries: createFsGlossaryStore(root),
-      steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
 
@@ -205,7 +207,7 @@ describe("LLM 錯誤對應", () => {
       expect(res.status).toBe(status);
       const body = await res.json();
       expect(body.error.code).toBe(code);
-      expect(body.error.stage).toBe("extract");
+      expect(body.error.stage).toBe("extract-names");
       expect(body.error.unit).toBe(0);
       if (error.kind === "rate_limit") expect(res.headers.get("retry-after")).toBe("3");
     });
@@ -214,16 +216,16 @@ describe("LLM 錯誤對應", () => {
   it("失敗後不會把小說卡在忙碌狀態，重跑會從失敗的階段繼續", async () => {
     let fail = true;
     const { app } = appWith((input) =>
-      input.meta?.step === "translate-words" && fail ? new LlmError("x", "auth", "p") : scriptedHandler(input),
+      input.meta?.step === "translate-terms" && fail ? new LlmError("x", "auth", "p") : scriptedHandler(input),
     );
     const first = await app.request(url(), post());
     expect(first.status).toBe(502);
-    expect((await first.json()).error.stage).toBe("translate");
+    expect((await first.json()).error.stage).toBe("translate-terms");
 
     fail = false;
     const second = await app.request(url(), post());
     expect(second.status).toBe(200);
-    expect((await second.json()).alreadyCompleted).toEqual(["extract", "classify", "merge"]);
+    expect((await second.json()).alreadyCompleted).toEqual(["extract-names", "extract-terms", "classify", "merge", "translate-names"]);
   });
 
   it("未預期的錯誤 → 500，不洩漏細節", async () => {
@@ -242,24 +244,26 @@ describe("單獨管理每個階段", () => {
   it("一個階段一個階段跑，每個階段單獨查看狀態與報告", async () => {
     const { app, model } = appWith();
 
-    const first = await app.request(stageUrl("extract"), post());
+    const first = await app.request(stageUrl("extract-names"), post());
     expect(first.status).toBe(200);
-    expect((await first.json()).extract.chunks[0].added.characters).toEqual(["나현이"]);
-    expect(model.calls.map((c) => c.meta?.step)).toEqual(["extract-glossary"]);
+    expect((await first.json()).extractNames.chunks[0].added.characters).toEqual(["나현이"]);
+    expect(model.calls.map((c) => c.meta?.step)).toEqual(["extract-names"]);
 
     const status = await (await app.request("/novels/novel-a/chapters/c1/stages")).json();
     expect(status.stages).toEqual([
-      { stage: "extract", completed: true, hasReport: true },
+      { stage: "extract-names", completed: true, hasReport: true },
+      { stage: "extract-terms", completed: false, hasReport: false },
       { stage: "classify", completed: false, hasReport: false },
       { stage: "merge", completed: false, hasReport: false },
-      { stage: "translate", completed: false, hasReport: false },
+      { stage: "translate-names", completed: false, hasReport: false },
+      { stage: "translate-terms", completed: false, hasReport: false },
       { stage: "pretranslate", completed: false, hasReport: false },
       { stage: "translate-text", completed: false, hasReport: false },
       { stage: "translate-title", completed: false, hasReport: false },
     ]);
 
-    const record = await (await app.request(stageUrl("extract"))).json();
-    expect(record).toMatchObject({ stage: "extract", chapterId: "c1" });
+    const record = await (await app.request(stageUrl("extract-names"))).json();
+    expect(record).toMatchObject({ stage: "extract-names", chapterId: "c1" });
     expect(record.report.chunks).toHaveLength(1);
 
     expect((await app.request(stageUrl("classify"))).status).toBe(404); // 還沒有報告
@@ -271,15 +275,15 @@ describe("單獨管理每個階段", () => {
 
     expect(await code(await app.request(stageUrl("merge"), post()))).toBe("stage_order");
 
-    await app.request(stageUrl("extract"), post());
-    expect(await code(await app.request(stageUrl("extract"), post()))).toBe("already_done");
+    await app.request(stageUrl("extract-names"), post());
+    expect(await code(await app.request(stageUrl("extract-names"), post()))).toBe("already_done");
 
     await app.request("/novels/novel-a/chapters/c1/process", post());
     expect(await code(await app.request(stageUrl("classify"), post({ rerun: true })))).toBe("later_stages_done");
 
-    await app.request(stageUrl("extract", "c2"), post());
-    expect(await code(await app.request(stageUrl("translate"), post({ rerun: true })))).toBe("later_chapters_processed");
-    expect(await code(await app.request(stageUrl("translate"), del))).toBe("later_chapters_processed");
+    await app.request(stageUrl("extract-names", "c2"), post());
+    expect(await code(await app.request(stageUrl("translate-terms"), post({ rerun: true })))).toBe("later_chapters_processed");
+    expect(await code(await app.request(stageUrl("translate-terms"), del))).toBe("later_chapters_processed");
   });
 
   it("重設後可以重跑那個階段", async () => {
@@ -288,19 +292,20 @@ describe("單獨管理每個階段", () => {
 
     const reset = await app.request(stageUrl("merge"), del);
     expect(reset.status).toBe(200);
-    expect(await reset.json()).toMatchObject({ reset: "merge", stages: ["extract", "classify"] });
+    expect(await reset.json()).toMatchObject({ reset: "merge", stages: ["extract-names", "extract-terms", "classify"] });
 
     expect((await app.request(stageUrl("merge"), post())).status).toBe(200);
-    expect((await app.request(stageUrl("translate"), post())).status).toBe(200);
+    expect((await app.request(stageUrl("translate-names"), post())).status).toBe(200);
+    expect((await app.request(stageUrl("translate-terms"), post())).status).toBe(200);
   });
 
   it("沒有這個階段 → 400；請求本體不合法 → 400；不存在的小說、章節 → 404", async () => {
     const { app, model } = appWith();
     expect((await app.request(stageUrl("nope"), post())).status).toBe(400);
     expect((await app.request(stageUrl("nope"))).status).toBe(400);
-    expect((await app.request(stageUrl("extract"), post({ rerun: "yes" }))).status).toBe(400);
-    expect((await app.request(stageUrl("extract", "c1", "nope"), post())).status).toBe(404);
-    expect((await app.request(stageUrl("extract", "zzz"), post())).status).toBe(404);
+    expect((await app.request(stageUrl("extract-names"), post({ rerun: "yes" }))).status).toBe(400);
+    expect((await app.request(stageUrl("extract-names", "c1", "nope"), post())).status).toBe(404);
+    expect((await app.request(stageUrl("extract-names", "zzz"), post())).status).toBe(404);
     expect((await app.request("/novels/nope/chapters/c1/stages")).status).toBe(404);
     expect(model.calls).toHaveLength(0);
   });
@@ -316,14 +321,14 @@ describe("單獨管理每個階段", () => {
         append: async (_n, c, e) => void traces.set(`${c}/${e.stage}`, [...(traces.get(`${c}/${e.stage}`) ?? []), e]),
         read: async (_n, c, s) => (traces.get(`${c}/${s}`) ?? []) as never,
       },
-      steps: { extract: step, classify: step, merge: step, translate: step, pretranslate: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pretranslate: step, translateText: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
-    traces.set("c1/extract", [{ stage: "extract", request: { messages: [] } }]);
+    traces.set("c1/extract-names", [{ stage: "extract-names", request: { messages: [] } }]);
 
-    const body = await (await app.request("/novels/novel-a/chapters/c1/stages/extract/trace")).json();
-    expect(body).toMatchObject({ novelId: "novel-a", chapterId: "c1", stage: "extract", count: 1 });
-    expect(body.entries[0].stage).toBe("extract");
+    const body = await (await app.request("/novels/novel-a/chapters/c1/stages/extract-names/trace")).json();
+    expect(body).toMatchObject({ novelId: "novel-a", chapterId: "c1", stage: "extract-names", count: 1 });
+    expect(body.entries[0].stage).toBe("extract-names");
 
     expect((await (await app.request("/novels/novel-a/chapters/c1/stages/merge/trace")).json()).count).toBe(0);
     expect((await app.request("/novels/novel-a/chapters/c1/stages/nope/trace")).status).toBe(400);
@@ -332,14 +337,14 @@ describe("單獨管理每個階段", () => {
   it("單獨階段失敗時指出階段；同一本小說忙碌時 409 busy，且不會被卡住", async () => {
     let fail = true;
     const { app } = appWith((input) =>
-      input.meta?.step === "extract-glossary" && fail ? new LlmError("x", "auth", "p") : scriptedHandler(input),
+      input.meta?.step === "extract-names" && fail ? new LlmError("x", "auth", "p") : scriptedHandler(input),
     );
-    const failed = await app.request(stageUrl("extract"), post());
+    const failed = await app.request(stageUrl("extract-names"), post());
     expect(failed.status).toBe(502);
-    expect((await failed.json()).error.stage).toBe("extract");
+    expect((await failed.json()).error.stage).toBe("extract-names");
 
     fail = false;
-    expect((await app.request(stageUrl("extract"), post())).status).toBe(200);
+    expect((await app.request(stageUrl("extract-names"), post())).status).toBe(200);
   });
 });
 

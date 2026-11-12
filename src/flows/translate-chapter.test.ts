@@ -114,7 +114,7 @@ function setup(override?: (input: LlmInput) => unknown) {
   };
   const glossaryStage = (chapterId = "c1") =>
     processChapter(
-      { novels, glossaries, steps: { extract: step, classify: step, merge: step, translate: step }, limits: LIMITS },
+      { novels, glossaries, steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step }, limits: LIMITS },
       { novelId: "novel-t", chapterId },
     );
   const calls = (name: string) => model.calls.filter((c) => c.meta?.step === name);

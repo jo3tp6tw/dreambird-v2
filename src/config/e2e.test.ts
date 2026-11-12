@@ -35,7 +35,11 @@ class FakeOpenRouter {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const keys = Object.keys(body.response_format?.json_schema?.schema?.properties ?? {});
-      const received: Received = { headers: req.headers, body, step: stepFromSchemaKeys(keys) };
+      // 人名和術語的譯名步驟輸出格式一樣，從清單的標示分辨
+      const user = (body.messages ?? []).find((m: { role: string }) => m.role === "user")?.content ?? "";
+      const byKeys = stepFromSchemaKeys(keys);
+      const step = byKeys === "translate-names" && String(user).includes("（術語）") ? "translate-terms" : byKeys;
+      const received: Received = { headers: req.headers, body, step };
       const index = this.received.push(received) - 1;
       const override = this.overrides[index];
       if (override) return override(res, received);
@@ -76,7 +80,7 @@ const completion = (content: unknown): Responder =>
 
 /** 假伺服器依 schema 欄位判斷的步驟名稱 → 階段名稱 */
 function stageName(step: string): string {
-  return { "extract-glossary": "extract", "classify-characters": "classify", "merge-characters": "merge", "translate-words": "translate" }[step] as string;
+  return ({ "classify-characters": "classify", "merge-characters": "merge" } as Record<string, string>)[step] ?? step;
 }
 
 let fake: FakeOpenRouter;
@@ -125,10 +129,10 @@ describe("端到端：整條流程", () => {
     expect(report.classify.merges).toEqual([{ ids: ["p1", "p2"], merged: "p1" }]);
     expect(report.usage.cachedInputTokens).toBeGreaterThan(0);
 
-    // 各步驟依序發出請求；每章 提取 → (分類) → 合併 → 翻譯
+    // 各步驟依序發出請求；每章 提取人名 → 提取術語 → (分類) → 合併 → 人名譯名 → 術語譯名
     expect(fake.steps()).toEqual([
-      "extract-glossary", "merge-characters", "translate-words", // 第 1 章
-      "extract-glossary", "classify-characters", "merge-characters", "translate-words", // 第 2 章
+      "extract-names", "extract-terms", "merge-characters", "translate-names", "translate-terms", // 第 1 章
+      "extract-names", "extract-terms", "classify-characters", "merge-characters", "translate-names", // 第 2 章（沒有新術語）
     ]);
 
     // 請求內容
@@ -142,13 +146,15 @@ describe("端到端：整條流程", () => {
     expect(first.body.response_format.json_schema.strict).toBe(true);
     expect(first.body.provider).toEqual({ require_parameters: true });
 
-    // 四個步驟用的是各自真正的 prompt 檔
+    // 每個步驟用的是各自真正的 prompt 檔
     const systemOf = (step: string) =>
       fake.received.find((r) => r.step === step)?.body.messages[0].content as string;
-    expect(systemOf("extract-glossary")).toContain("只收集原文");
+    expect(systemOf("extract-names")).toContain("人名表");
+    expect(systemOf("extract-terms")).toContain("術語表");
     expect(systemOf("classify-characters")).toContain("候選角色");
     expect(systemOf("merge-characters")).toContain("性別");
-    expect(systemOf("translate-words")).toContain("繁體中文");
+    expect(systemOf("translate-names")).toContain("還沒有譯名的人名");
+    expect(systemOf("translate-terms")).toContain("還沒有譯名的術語");
 
     // 翻譯請求帶有同角色已翻譯的叫法
     const lastTranslate = fake.received.at(-1)?.body.messages[1].content as string;
@@ -156,7 +162,7 @@ describe("端到端：整條流程", () => {
 
     // 呼叫紀錄：每一次送給 OpenRouter 的內容都有留下，而且與假伺服器實際收到的完全一致
     const base = (api as NonNullable<typeof api>).base;
-    const stages = ["extract", "classify", "merge", "translate"] as const;
+    const stages = ["extract-names", "extract-terms", "classify", "merge", "translate-names", "translate-terms"] as const;
     const recorded = (
       await Promise.all(
         ["c1", "c2"].flatMap((chapter) =>
@@ -182,7 +188,7 @@ describe("端到端：整條流程", () => {
     }
 
     // 翻譯那次的紀錄裡看得到「同一角色已有的譯名」這個參考
-    const tracedTranslate = recorded.filter((e) => e.stage === "translate" && e.chapter === "c2").at(-1);
+    const tracedTranslate = recorded.filter((e) => e.stage === "translate-names" && e.chapter === "c2").at(-1);
     expect(tracedTranslate.request.messages[0].content).toContain("同一角色的其他叫法：나현이→娜賢");
     expect(tracedTranslate.unit).toEqual({ index: 0, total: 1 });
 
@@ -208,7 +214,7 @@ describe("端到端：供應商的各種回應", () => {
     ];
     await startApi();
     expect((await process("c1")).status).toBe(200);
-    expect(fake.steps().slice(0, 2)).toEqual(["extract-glossary", "extract-glossary"]);
+    expect(fake.steps().slice(0, 2)).toEqual(["extract-names", "extract-names"]);
   });
 
   it("壞掉的 JSON：重試用盡後 502，指出是哪個階段", async () => {
@@ -219,13 +225,14 @@ describe("端到端：供應商的各種回應", () => {
     const res = await process("c1");
     expect(res.status).toBe(502);
     const body = await res.json();
-    expect(body.error).toMatchObject({ code: "llm_schema_validation", stage: "extract", unit: 0 });
+    expect(body.error).toMatchObject({ code: "llm_schema_validation", stage: "extract-names", unit: 0 });
     expect(fake.received).toHaveLength(3); // profile 的 maxAttempts
   }, 30_000);
 
   it("額度不足（402）不重試；失敗後重跑會從失敗的階段繼續", async () => {
-    // 前三個請求（第 1 章的 提取、合併）之後，翻譯階段遇到 402
+    // 前三個請求（第 1 章的 提取人名、提取術語、合併）之後，人名譯名階段遇到 402
     fake.overrides = [
+      undefined,
       undefined,
       undefined,
       json(402, { error: { code: 402, message: "no credits", metadata: { error_type: "payment_required" } } }),
@@ -234,12 +241,12 @@ describe("端到端：供應商的各種回應", () => {
 
     const failed = await process("c1");
     expect(failed.status).toBe(502);
-    expect((await failed.json()).error).toMatchObject({ code: "llm_quota", stage: "translate" });
-    expect(fake.steps()).toEqual(["extract-glossary", "merge-characters", "translate-words"]); // 沒有重試
+    expect((await failed.json()).error).toMatchObject({ code: "llm_quota", stage: "translate-names" });
+    expect(fake.steps()).toEqual(["extract-names", "extract-terms", "merge-characters", "translate-names"]); // 沒有重試
 
     const retried = await process("c1");
     expect(retried.status).toBe(200);
-    expect((await retried.json()).alreadyCompleted).toEqual(["extract", "classify", "merge"]);
+    expect((await retried.json()).alreadyCompleted).toEqual(["extract-names", "extract-terms", "classify", "merge"]);
   });
 
   it("金鑰無效（401）→ llm_auth，不重試", async () => {

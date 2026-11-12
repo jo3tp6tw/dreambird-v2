@@ -12,7 +12,7 @@ let store: GlossaryStore;
 const glossary: Glossary = markStage(
   addExtraction(emptyGlossary(), { terms: ["상태창"], characters: ["서하윤"] }, "1").glossary,
   "1",
-  "extract",
+  "extract-names",
 );
 
 beforeEach(async () => {

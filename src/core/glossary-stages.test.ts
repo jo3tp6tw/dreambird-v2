@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  STAGES,
   addExtraction,
   addGenderVote,
   completedStages,
@@ -52,30 +53,30 @@ describe("性別票與依據", () => {
 
 describe("階段的輔助函式", () => {
   it("之前、之後的階段", () => {
-    expect(stagesBefore("extract")).toEqual([]);
-    expect(stagesBefore("merge")).toEqual(["extract", "classify"]);
-    expect(stagesAfter("merge")).toEqual(["translate"]);
-    expect(stagesAfter("translate")).toEqual([]);
+    expect(stagesBefore("extract-names")).toEqual([]);
+    expect(stagesBefore("merge")).toEqual(["extract-names", "extract-terms", "classify"]);
+    expect(stagesAfter("merge")).toEqual(["translate-names", "translate-terms"]);
+    expect(stagesAfter("translate-terms")).toEqual([]);
   });
 
   it("isStageDone 與 hasProgress", () => {
     let g = emptyGlossary();
     expect(hasProgress(g, "1")).toBe(false);
-    g = markStage(g, "1", "extract");
-    expect(isStageDone(g, "1", "extract")).toBe(true);
+    g = markStage(g, "1", "extract-names");
+    expect(isStageDone(g, "1", "extract-names")).toBe(true);
     expect(isStageDone(g, "1", "classify")).toBe(false);
     expect(hasProgress(g, "1")).toBe(true);
   });
 
   it("resetStages 清掉該階段和之後的標記，只動進度；全清時移除該章紀錄", () => {
     let g = base();
-    for (const s of ["extract", "classify", "merge", "translate"] as const) g = markStage(g, "1", s);
+    for (const s of STAGES) g = markStage(g, "1", s);
     const reset = resetStages(g, "1", "merge");
-    expect(completedStages(reset, "1")).toEqual(["extract", "classify"]);
+    expect(completedStages(reset, "1")).toEqual(["extract-names", "extract-terms", "classify"]);
     expect(reset.characters).toEqual(g.characters); // 資料沒動
 
-    const all = resetStages(g, "1", "extract");
+    const all = resetStages(g, "1", "extract-names");
     expect(all.chapters).toEqual({});
-    expect(completedStages(g, "1")).toHaveLength(4); // 不改動傳入的
+    expect(completedStages(g, "1")).toHaveLength(STAGES.length); // 不改動傳入的
   });
 });

@@ -3,7 +3,7 @@ import type { Character } from "../core/glossary";
 import type { Passage } from "../core/passages";
 import { quoteIn } from "../core/text";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 
 // 流程二：模糊配對出的候選組，由 AI 看「這些詞出現的位置」的參考文本，判斷是不是同一個人。
 // 不確定就不歸組；歸組必須附上原文依據，程式檢查依據真的在參考文本裡。

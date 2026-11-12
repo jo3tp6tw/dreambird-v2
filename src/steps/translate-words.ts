@@ -4,9 +4,10 @@ import { type Character, type Glossary, type Word, allWords, findCharacter } fro
 import { DEFAULT_REFERENCES, type ReferenceStrategy, chunkTermsFor, relatedFor } from "../core/references";
 import { itemsText, textLines } from "../core/text";
 import type { Usage } from "../ports/llm";
-import { type CallOptions, type StepDeps, callMeta } from "./extract-glossary";
+import { type CallOptions, type StepDeps, callMeta } from "./step";
 
-// 流程四：給譯名。讀一個小塊，把這個小塊裡出現、還沒有譯名的詞翻出來。
+// 流程五、六：給譯名。讀一個小塊，把這個小塊裡出現、還沒有譯名的詞翻出來。
+// 人名和術語分成兩個階段（先人名、後術語），每次呼叫只翻其中一種。
 // 已有譯名的詞不會再翻（給了就固定）；同角色的其他叫法、看起來像的已翻譯詞，當作參考給模型。
 
 export const translateSchema = z
@@ -20,10 +21,12 @@ export interface RejectedTranslation {
   reason: "not-requested" | "empty" | "duplicate";
 }
 
-/** 這個小塊裡出現、還沒有譯名的詞。 */
-export function wordsToTranslate(glossary: Glossary, items: readonly ChapterItem[]): Word[] {
+export type WordKind = Word["kind"];
+
+/** 這個小塊裡出現、還沒有譯名的詞（只看指定的那一種）。 */
+export function wordsToTranslate(glossary: Glossary, items: readonly ChapterItem[], kind: WordKind): Word[] {
   const text = itemsText(items);
-  return allWords(glossary).filter((w) => w.translation === undefined && text.includes(w.source));
+  return allWords(glossary).filter((w) => w.kind === kind && w.translation === undefined && text.includes(w.source));
 }
 
 export function genderLabel(g: "male" | "female" | "unknown"): string {
@@ -51,6 +54,8 @@ export function renderTranslateMessage(
   entries: readonly WordEntry[],
   body: string,
   chunkTerms: readonly { source: string; translation: string }[] = [],
+  /** 這段文字裡已有譯名的人名（只有翻術語時附上） */
+  chunkNames: readonly { source: string; translation: string }[] = [],
 ): string {
   const lines = entries.map((w, i) => {
     const parts = [`${i + 1}. ${w.source}（${w.kind === "person" ? "人名" : "術語"}）`];
@@ -67,7 +72,11 @@ export function renderTranslateMessage(
     chunkTerms.length > 0
       ? `【這段文字裡已有譯名的術語】\n${chunkTerms.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
       : "";
-  return `【要翻譯的詞】\n${lines.join("\n")}\n\n${known}【文本】\n${body}`;
+  const names =
+    chunkNames.length > 0
+      ? `【這段文字裡已有譯名的人名】\n${chunkNames.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
+      : "";
+  return `【要翻譯的詞】\n${lines.join("\n")}\n\n${known}${names}【文本】\n${body}`;
 }
 
 export function buildTranslateMessage(
@@ -96,7 +105,15 @@ export function buildTranslateMessage(
     const item = items[line.index] as ChapterItem;
     return "title" in item ? `[標題] ${line.text}` : line.text;
   });
-  return renderTranslateMessage(entries, body.join("\n\n"), chunkTermsFor(itemsText(items), translated, strategy));
+  // 翻術語時才附上這段文字裡已有譯名的術語和人名（術語裡包含它們時，譯名要接得起來）
+  const forTerms = words.some((w) => w.kind === "term");
+  const text = itemsText(items);
+  return renderTranslateMessage(
+    entries,
+    body.join("\n\n"),
+    forTerms ? chunkTermsFor(text, translated, strategy) : [],
+    forTerms ? translated.filter((w) => w.kind === "person" && text.includes(w.source)) : [],
+  );
 }
 
 export function verifyTranslations(
@@ -129,9 +146,9 @@ export interface TranslateResult {
 /** 這個小塊沒有需要翻譯的詞時不呼叫 AI，回傳 undefined。 */
 export async function translateChunk(
   deps: StepDeps,
-  args: { glossary: Glossary; items: readonly ChapterItem[]; references?: ReferenceStrategy } & CallOptions,
+  args: { glossary: Glossary; items: readonly ChapterItem[]; kind: WordKind; references?: ReferenceStrategy } & CallOptions,
 ): Promise<TranslateResult | undefined> {
-  const words = wordsToTranslate(args.glossary, args.items);
+  const words = wordsToTranslate(args.glossary, args.items, args.kind);
   if (words.length === 0) return undefined;
 
   const result = await deps.model.generate({
@@ -139,7 +156,7 @@ export async function translateChunk(
     messages: [{ role: "user", content: buildTranslateMessage(args.glossary, words, args.items, args.references) }],
     output: { type: "json", schema: translateSchema },
     ...(args.signal && { signal: args.signal }),
-    meta: callMeta("translate-words", args),
+    meta: callMeta(args.kind === "person" ? "translate-names" : "translate-terms", args),
   });
   const answer = translateSchema.parse(result.object);
   const verified = verifyTranslations(answer, new Set(words.map((w) => w.source)));

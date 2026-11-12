@@ -6,7 +6,7 @@ const envSchema = z
   LLM_PROVIDER: z.enum(["openrouter", "polystrata"]).default("openrouter"),
   /** OpenRouter 的 key。只從環境變數讀取，不寫進任何檔案或設定。LLM_PROVIDER=openrouter 時必填 */
   OPENROUTER_API_KEY: z.string().min(1).optional(),
-  /** 四個流程使用的固定模型 slug（不可用 ~latest 別名）。LLM_PROVIDER=openrouter 時必填 */
+  /** 所有流程使用的固定模型 slug（不可用 ~latest 別名）。LLM_PROVIDER=openrouter 時必填 */
   OPENROUTER_MODEL: z.string().min(1).optional(),
   OPENROUTER_BASE_URL: z.string().url().optional(),
   OPENROUTER_REFERER: z.string().optional(),

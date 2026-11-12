@@ -21,11 +21,13 @@ export type ProviderName = ModelProfile["provider"];
 
 /** flow 設定：每個步驟對應到哪個 profile 與哪個 prompt 資料夾。步驟本身不寫死 profile。 */
 export const FLOW_PROFILES = {
-  extract: "extract-glossary",
+  "extract-names": "extract-names",
+  "extract-terms": "extract-terms",
   classify: "classify-characters",
   merge: "merge-characters",
   gender: "judge-gender",
-  translate: "translate-words",
+  "translate-names": "translate-names",
+  "translate-terms": "translate-terms",
   pretranslate: "pretranslate",
   "translate-text": "translate-text",
   "translate-title": "translate-title",
@@ -105,11 +107,13 @@ const stepOverrideSchema = z
 /** 設定檔：只列出要覆寫的步驟與欄位，沒列的沿用預設。未知的步驟或欄位會被拒絕。 */
 export const profileOverridesSchema = z
   .object({
-    extract: stepOverrideSchema.optional(),
+    "extract-names": stepOverrideSchema.optional(),
+    "extract-terms": stepOverrideSchema.optional(),
     classify: stepOverrideSchema.optional(),
     merge: stepOverrideSchema.optional(),
     gender: stepOverrideSchema.optional(),
-    translate: stepOverrideSchema.optional(),
+    "translate-names": stepOverrideSchema.optional(),
+    "translate-terms": stepOverrideSchema.optional(),
     pretranslate: stepOverrideSchema.optional(),
     "translate-text": stepOverrideSchema.optional(),
     "translate-title": stepOverrideSchema.optional(),

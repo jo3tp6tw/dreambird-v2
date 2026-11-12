@@ -227,17 +227,19 @@ describe("譯名", () => {
 });
 
 describe("進度", () => {
-  it("記錄每一章完成的階段，四個都完成才算完成", () => {
+  it("記錄每一章完成的階段，全部完成才算完成", () => {
     let g = emptyGlossary();
     expect(completedStages(g, "1")).toEqual([]);
     expect(isChapterDone(g, "1")).toBe(false);
 
-    g = markStage(g, "1", "translate");
-    g = markStage(g, "1", "extract");
-    g = markStage(g, "1", "extract");
-    expect(completedStages(g, "1")).toEqual(["extract", "translate"]);
+    g = markStage(g, "1", "translate-terms");
+    g = markStage(g, "1", "extract-names");
+    g = markStage(g, "1", "extract-names");
+    expect(completedStages(g, "1")).toEqual(["extract-names", "translate-terms"]);
 
     g = markStage(markStage(g, "1", "classify"), "1", "merge");
+    expect(isChapterDone(g, "1")).toBe(false);
+    g = markStage(markStage(g, "1", "extract-terms"), "1", "translate-names");
     expect(isChapterDone(g, "1")).toBe(true);
     expect(isChapterDone(g, "2")).toBe(false);
   });

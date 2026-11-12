@@ -32,12 +32,14 @@ import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import { classifyGroup } from "../steps/classify-characters";
-import { type Dropped, type StepDeps, extractWords } from "../steps/extract-glossary";
+import { type Dropped, extractNames } from "../steps/extract-names";
+import { extractTerms } from "../steps/extract-terms";
 import { type JudgeGenderResult, hasGenderConflictAmong, judgeGender } from "../steps/judge-gender";
 import { judgeChunk } from "../steps/merge-characters";
-import { translateChunk } from "../steps/translate-words";
+import type { StepDeps } from "../steps/step";
+import { type WordKind, translateChunk } from "../steps/translate-words";
 
-// 一章的完整流程（文檔 03）：提取 → 分類 → 合併與定性別 → 給譯名。
+// 一章的完整流程（文檔 03）：提取人名 → 提取術語 → 分類 → 合併與定性別 → 人名譯名 → 術語譯名。
 // 一章跑完才能進下一章。每個階段完成會記在詞表的進度裡，失敗後重跑會從失敗的階段繼續。
 
 export interface PipelineDeps {
@@ -46,7 +48,15 @@ export interface PipelineDeps {
   /** 有的話，每個階段完成時把報告存下來，可以事後單獨查看 */
   reports?: ReportStore;
   /** gender：性別證據衝突時的額外判斷；沒有提供就不判斷（維持「不明」） */
-  steps: { extract: StepDeps; classify: StepDeps; merge: StepDeps; translate: StepDeps; gender?: StepDeps };
+  steps: {
+    extractNames: StepDeps;
+    extractTerms: StepDeps;
+    classify: StepDeps;
+    merge: StepDeps;
+    translateNames: StepDeps;
+    translateTerms: StepDeps;
+    gender?: StepDeps;
+  };
   /** 大小塊的字元數上限；未指定用預設值（文檔 02） */
   limits?: Partial<ChunkLimits>;
   fuzzy?: FuzzyOptions;
@@ -138,10 +148,12 @@ export interface ChapterReport {
   chapterId: string;
   /** 之前已經完成、這次略過的階段 */
   alreadyCompleted: Stage[];
-  extract?: ExtractReport;
+  extractNames?: ExtractReport;
+  extractTerms?: ExtractReport;
   classify?: ClassifyReport;
   merge?: MergeReport;
-  translate?: TranslateReport;
+  translateNames?: TranslateReport;
+  translateTerms?: TranslateReport;
   usage: Usage;
 }
 
@@ -253,23 +265,30 @@ function smallChunks(plan: ChunkPlan): ChapterItem[][] {
   return plan.big.flatMap((big) => big.small.map((chunk) => chunk.map((entry) => entry.item)));
 }
 
-// ---------- 流程一：提取 ----------
+// ---------- 流程一、二：提取（大塊；先人名、後術語） ----------
 
-async function runExtract(ctx: Context): Promise<ExtractReport> {
+async function runExtract(ctx: Context, kind: "names" | "terms"): Promise<ExtractReport> {
   const { deps, plan } = ctx;
+  const stage = kind === "names" ? "extract-names" : "extract-terms";
   const report: ExtractReport = { chunks: [] };
 
   for (const [index, big] of plan.big.entries()) {
     const first = big.items[0];
     const last = big.items[big.items.length - 1];
     const range = { from: first?.index ?? 0, to: last?.index ?? 0 };
-    const result = await guard("extract", { index, total: plan.big.length }, () =>
-      extractWords(deps.steps.extract, {
-        glossary: ctx.state.glossary,
-        items: big.items.map((e) => e.item),
-        ...callFor(ctx, "extract", index, plan.big.length),
-      }),
-    );
+    const args = {
+      glossary: ctx.state.glossary,
+      items: big.items.map((e) => e.item),
+      ...callFor(ctx, stage, index, plan.big.length),
+    };
+    const result = await guard(stage, { index, total: plan.big.length }, async () => {
+      if (kind === "names") {
+        const names = await extractNames(deps.steps.extractNames, args);
+        return names && { extraction: { characters: names.characters, terms: [] }, dropped: names.dropped, usage: names.usage };
+      }
+      const terms = await extractTerms(deps.steps.extractTerms, args);
+      return terms && { extraction: { characters: [], terms: terms.terms }, dropped: terms.dropped, usage: terms.usage };
+    });
     if (!result) {
       report.chunks.push({ chunk: index, range, skipped: true, added: { terms: [], characters: [] }, dropped: [] });
       continue;
@@ -362,19 +381,22 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
   return report;
 }
 
-// ---------- 流程四：給譯名（小塊，依序，先翻的先算） ----------
+// ---------- 流程五、六：給譯名（小塊，依序，先翻的先算；先人名、後術語） ----------
 
-async function runTranslate(ctx: Context): Promise<TranslateReport> {
+async function runTranslate(ctx: Context, kind: WordKind): Promise<TranslateReport> {
   const { deps } = ctx;
+  const stage = kind === "person" ? "translate-names" : "translate-terms";
+  const step = kind === "person" ? deps.steps.translateNames : deps.steps.translateTerms;
   const chunks = smallChunks(ctx.plan);
   const report: TranslateReport = { chunks: [], untranslated: [] };
 
   for (const [index, items] of chunks.entries()) {
-    const result = await guard("translate", { index, total: chunks.length }, () =>
-      translateChunk(deps.steps.translate, {
+    const result = await guard(stage, { index, total: chunks.length }, () =>
+      translateChunk(step, {
         glossary: ctx.state.glossary,
         items,
-        ...callFor(ctx, "translate", index, chunks.length),
+        kind,
+        ...callFor(ctx, stage, index, chunks.length),
       }),
     );
     if (!result) {
@@ -395,10 +417,12 @@ async function runTranslate(ctx: Context): Promise<TranslateReport> {
   }
 
   const g = ctx.state.glossary;
-  report.untranslated = [
-    ...g.terms.filter((t) => t.firstChapter === ctx.chapterId && !t.translation).map((t) => t.source),
-    ...g.characters.flatMap((c) => c.forms.filter((f) => f.firstChapter === ctx.chapterId && !f.translation).map((f) => f.source)),
-  ];
+  report.untranslated =
+    kind === "term"
+      ? g.terms.filter((t) => t.firstChapter === ctx.chapterId && !t.translation).map((t) => t.source)
+      : g.characters.flatMap((c) =>
+          c.forms.filter((f) => f.firstChapter === ctx.chapterId && !f.translation).map((f) => f.source),
+        );
   return report;
 }
 
@@ -469,18 +493,25 @@ async function buildContext(deps: PipelineDeps, args: ProcessArgs, opened: Opene
 
 /** 跑一個階段：結果與完成標記一起寫入（分類、合併是整個階段才寫，失敗時不留下一半的結果），並存下報告。 */
 async function executeStage(ctx: Context, stage: Stage, report: ChapterReport): Promise<void> {
+  let result: unknown;
   switch (stage) {
-    case "extract":
-      report.extract = await runExtract(ctx);
+    case "extract-names":
+      result = report.extractNames = await runExtract(ctx, "names");
+      break;
+    case "extract-terms":
+      result = report.extractTerms = await runExtract(ctx, "terms");
       break;
     case "classify":
-      report.classify = await runClassify(ctx);
+      result = report.classify = await runClassify(ctx);
       break;
     case "merge":
-      report.merge = await runMerge(ctx);
+      result = report.merge = await runMerge(ctx);
       break;
-    case "translate":
-      report.translate = await runTranslate(ctx);
+    case "translate-names":
+      result = report.translateNames = await runTranslate(ctx, "person");
+      break;
+    case "translate-terms":
+      result = report.translateTerms = await runTranslate(ctx, "term");
       break;
   }
   ctx.state.glossary = markStage(ctx.state.glossary, ctx.chapterId, stage);
@@ -489,7 +520,7 @@ async function executeStage(ctx: Context, stage: Stage, report: ChapterReport): 
     stage,
     chapterId: ctx.chapterId,
     completedAt: new Date().toISOString(),
-    report: report[stage],
+    report: result,
   });
 }
 

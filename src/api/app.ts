@@ -26,6 +26,7 @@ import { LlmError } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import type { TraceStore } from "../ports/trace-store";
+import type { WordMemory } from "../ports/word-memory";
 
 export interface ApiDeps {
   novels: NovelStore;
@@ -36,6 +37,8 @@ export interface ApiDeps {
   /** 每章的分析檔（翻譯流程用） */
   analyses: AnalysisStore;
   steps: PipelineDeps["steps"] & TranslationDeps["steps"];
+  /** 前文記憶；有的話翻譯後會檢查用詞是否跟前文一致 */
+  memory?: WordMemory;
   /** 大小塊上限的預設值；請求可以覆寫 */
   limits?: Partial<ChunkLimits>;
 }
@@ -155,6 +158,7 @@ export function createApp(deps: ApiDeps): Hono {
     glossaries: deps.glossaries,
     analyses: deps.analyses,
     steps: deps.steps,
+    ...(deps.memory && { memory: deps.memory }),
     ...(deps.reports && { reports: deps.reports }),
     limits: { ...deps.limits, ...stripUndefined(limits ?? {}) },
   });

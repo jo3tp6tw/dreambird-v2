@@ -21,6 +21,11 @@ const envSchema = z
   EXTRACT_MAX_TOKENS: z.coerce.number().int().positive().default(32768),
   /** 選填：每個步驟單獨設定的 JSON 檔（模型、參數、prompt 版本、逾時、重試），沒列的沿用預設 */
   PROFILES_FILE: z.string().min(1).optional(),
+  /**
+   * 選填：前文記憶服務（sidecar/server.py）的位址，例如 http://127.0.0.1:3320。
+   * 有設定時，翻譯完每個小塊會檢查用詞是否跟前文一致；沒設定就不檢查。
+   */
+  WORD_MEMORY_URL: z.string().url().optional(),
   NOVELS_DIR: z.string().min(1).default("./data/novels"),
   PROMPTS_DIR: z.string().min(1).default("./prompts"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),

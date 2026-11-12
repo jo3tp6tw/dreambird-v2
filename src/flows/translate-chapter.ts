@@ -10,6 +10,7 @@ import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
+import type { WordMemory } from "../ports/word-memory";
 import type { StepDeps } from "../steps/step";
 import { type PovNote, type RejectedPov, analyzePov, mergeAdjacent } from "../steps/pov";
 import {
@@ -32,6 +33,8 @@ export interface TranslationDeps {
   analyses: AnalysisStore;
   reports?: ReportStore;
   steps: { pov: StepDeps; translateText: StepDeps; translateTitle: StepDeps };
+  /** 前文記憶；有的話翻譯後會檢查用詞是否跟前文一致（沒有就不檢查） */
+  memory?: WordMemory;
   /**
    * 大小塊的字元數上限；未指定用預設值。
    * 視角流程用大塊；翻譯正文用小塊，小塊沒指定時是 TRANSLATE_CHUNK_CHARS（比詞表流程的小塊小）。

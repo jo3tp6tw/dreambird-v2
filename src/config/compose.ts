@@ -8,6 +8,7 @@ import { createPolyStrataAdapter } from "../adapters/llm/polystrata";
 import { createFsNovelStore } from "../adapters/novel-store/fs";
 import { createFsReportStore } from "../adapters/report-store/fs";
 import { createFsTraceStore } from "../adapters/trace-store/fs";
+import { createHttpWordMemory } from "../adapters/word-memory/http";
 import { createApp } from "../api/app";
 import { bindModel } from "../core/llm/bind";
 import { compose, withRetry, withTimeout } from "../core/llm/middleware";
@@ -130,6 +131,9 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     reports: createFsReportStore(novelsDir),
     traces,
     steps,
+    ...(env.WORD_MEMORY_URL && {
+      memory: createHttpWordMemory({ baseUrl: env.WORD_MEMORY_URL, ...(options.fetch && { fetch: options.fetch }) }),
+    }),
   });
 }
 

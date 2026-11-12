@@ -2,3 +2,7 @@ node_modules/
 # 執行資料（小說資料夾、log、process 結果）不進版控；實驗結果放在 experiments/
 data/
 *.log
+
+# 前文記憶服務的快取
+sidecar/.cache/
+__pycache__/

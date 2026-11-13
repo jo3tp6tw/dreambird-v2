@@ -44,6 +44,16 @@ export class MisalignedOutputError extends Error {
   }
 }
 
+export class UntranslatedOutputError extends Error {
+  constructor(
+    message: string,
+    readonly untranslated: number[],
+  ) {
+    super(message);
+    this.name = "UntranslatedOutputError";
+  }
+}
+
 export interface Inconsistency {
   source: string;
   expected: string;
@@ -202,6 +212,39 @@ export function verifyLines(answer: TranslateTextAnswer["lines"], expected: read
   return expected.map((index) => ({ index, text: seen.get(index) as string }));
 }
 
+const HANGUL_CHAR_RE = /[\uAC00-\uD7AF]/;
+const HANGUL_ALL_RE = /[\uAC00-\uD7AF]/g;
+const TRANSLATED_LETTER_RE = /[\u4E00-\u9FFFA-Za-z]/g;
+
+/** 判斷單行譯文是否漏翻（原文含韓文，但譯文仍殘留大量韓文或與原文相同）。 */
+export function isUntranslatedKorean(source: string, translation: string): boolean {
+  const sourceTrimmed = source.trim();
+  const translationTrimmed = translation.trim();
+  if (!HANGUL_CHAR_RE.test(sourceTrimmed)) return false;
+
+  if (translationTrimmed === sourceTrimmed) return true;
+
+  const hangulCount = translationTrimmed.match(HANGUL_ALL_RE)?.length ?? 0;
+  if (hangulCount < 2) return false;
+
+  const translatedCount = translationTrimmed.match(TRANSLATED_LETTER_RE)?.length ?? 0;
+  const totalLetters = hangulCount + translatedCount;
+  return hangulCount >= 6 || (totalLetters > 0 && hangulCount / totalLetters > 0.3);
+}
+
+/** 找出所有漏翻（仍為韓文）的段落編號。 */
+export function findUntranslatedLines(
+  lines: readonly TranslatedLine[],
+  sourceByIndex: ReadonlyMap<number, string>,
+): number[] {
+  return lines
+    .filter(({ index, text }) => {
+      const source = sourceByIndex.get(index);
+      return source !== undefined && isUntranslatedKorean(source, text);
+    })
+    .map(({ index }) => index);
+}
+
 /** 原文出現已有譯名的詞表詞，譯文卻沒有包含那個譯名（只報告）。 */
 export function findInconsistencies(glossary: Glossary, sourceText: string, translation: string): Inconsistency[] {
   const hits = findHits(glossary, sourceText);
@@ -247,6 +290,10 @@ export async function translateTextChunk(
 
   const message = buildTranslateTextMessage(args);
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  const sourceByIndex = new Map(
+    paragraphEntries(args.entries).map((e) => [e.index, "paragraph" in e.item ? e.item.paragraph : ""]),
+  );
+
   let retries = 0;
   let verified: TranslatedLine[] | undefined;
 
@@ -265,9 +312,18 @@ export async function translateTextChunk(
     }
     const answer = translateTextSchema.parse(result.object);
     try {
-      verified = verifyLines(answer.lines, lines.map((l) => l.index));
+      const candidate = verifyLines(answer.lines, lines.map((l) => l.index));
+      const untranslated = findUntranslatedLines(candidate, sourceByIndex);
+      if (untranslated.length > 0) {
+        throw new UntranslatedOutputError(
+          `譯文疑似漏翻韓文：段落 [${untranslated.join(", ")}]`,
+          untranslated,
+        );
+      }
+      verified = candidate;
     } catch (error) {
-      if (!(error instanceof MisalignedOutputError) || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
+      const retryable = error instanceof MisalignedOutputError || error instanceof UntranslatedOutputError;
+      if (!retryable || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
       retries++;
     }
   }

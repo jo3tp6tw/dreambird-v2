@@ -40,17 +40,17 @@ export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
   if (step === "classify-characters") {
     const list = user.slice(0, user.indexOf("【參考文本】"));
     const ids = [...list.matchAll(/\[(p\d+)\]/g)].map((m) => m[1] as string);
-    const evidence = lineWith(sectionAfter(user, "【參考文本】"), "백나현");
-    return ids.length >= 2 && evidence ? { same: [{ ids, evidence }] } : { same: [] };
+    const hasMatch = lineWith(sectionAfter(user, "【參考文本】"), "백나현");
+    return ids.length >= 2 && hasMatch ? { same: [{ ids }] } : { same: [] };
   }
 
   if (step === "merge-characters") {
     const list = user.slice(0, user.indexOf("【文本】"));
     const text = sectionAfter(user, "【文本】");
-    const evidence = lineWith(text, "그녀");
+    const hasClue = lineWith(text, "그녀");
     const target = list.split("\n").find((l) => l.includes("백나현"));
     const id = target ? /\[(p\d+)\]/.exec(target)?.[1] : undefined;
-    return { same: [], genders: evidence && id ? [{ id, gender: "female", evidence }] : [] };
+    return { same: [], genders: hasClue && id ? [{ id, gender: "female" }] : [] };
   }
 
   // translate-names／translate-terms：清單裡只會有其中一種

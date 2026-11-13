@@ -4,10 +4,12 @@ import { type Glossary, emptyGlossary } from "../core/glossary";
 import { createFakeModel } from "../testing/fake-model";
 import {
   MisalignedOutputError,
+  UntranslatedOutputError,
   buildTranslateTextMessage,
   contextAfter,
   contextBefore,
   findInconsistencies,
+  isUntranslatedKorean,
   takeWithin,
   translateTextChunk,
   verifyLines,
@@ -112,6 +114,13 @@ describe("翻譯：檢查", () => {
     expect(() => verifyLines([{ index: 4, text: "A" }, { index: 6, text: " " }], [4, 6])).toThrow(MisalignedOutputError);
   });
 
+  it("漏翻韓文判斷", () => {
+    expect(isUntranslatedKorean("오늘은 그냥 청소나 하는 걸로.", "오늘은 그냥 청소나 하는 걸로.")).toBe(true);
+    expect(isUntranslatedKorean("오늘은 그냥 청소나 하는 걸로.", "今天就隨便打掃一下吧。")).toBe(false);
+    expect(isUntranslatedKorean("나현이는 형을 불렀다. 오늘은 그냥 청소나 하는 걸로.", "娜賢叫了大哥。오늘은 그냥 청소나 하는 걸로.")).toBe(true);
+    expect(isUntranslatedKorean("...", "...")).toBe(false);
+  });
+
   it("一致性：原文有詞表的詞，譯文沒有用它的譯名", () => {
     const found = findInconsistencies(glossary, "나현이는 상태창을 봤다. 칼.", "娜賢看了狀態欄。刀。");
     expect(found).toEqual([{ source: "상태창", expected: "狀態視窗", kind: "glossary" }]);
@@ -158,6 +167,40 @@ describe("翻譯：呼叫", () => {
     const model = createFakeModel([JSON.stringify({ lines: [] })]);
     await expect(translateTextChunk({ model, systemPrompt: "S" }, input)).rejects.toThrow(MisalignedOutputError);
     expect(model.calls).toHaveLength(2);
+  });
+
+  it("譯文漏翻韓文時重問一次，仍漏翻則失敗", async () => {
+    const model = createFakeModel([
+      JSON.stringify({
+        lines: [
+          { index: 4, text: "나현이는 형을 불렀다." },
+          { index: 6, text: "狀態視窗打開了。她拿起菜刀。" },
+        ],
+      }),
+      JSON.stringify({
+        lines: [
+          { index: 4, text: "娜賢叫了大哥。" },
+          { index: 6, text: "狀態視窗打開了。她拿起菜刀。" },
+        ],
+      }),
+    ]);
+    const result = await translateTextChunk({ model, systemPrompt: "S" }, input);
+    expect(model.calls).toHaveLength(2);
+    expect(result?.retries).toBe(1);
+    expect(result?.lines[0]?.text).toBe("娜賢叫了大哥。");
+
+    const alwaysUntranslated = createFakeModel([
+      JSON.stringify({
+        lines: [
+          { index: 4, text: "나현이는 형을 불렀다." },
+          { index: 6, text: "狀態視窗打開了。她拿起菜刀。" },
+        ],
+      }),
+    ]);
+    await expect(translateTextChunk({ model: alwaysUntranslated, systemPrompt: "S" }, input)).rejects.toThrow(
+      UntranslatedOutputError,
+    );
+    expect(alwaysUntranslated.calls).toHaveLength(2);
   });
 
   it("只有 skip 的小塊不呼叫", async () => {

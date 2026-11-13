@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PovSegment } from "../core/analysis";
 import type { IndexedItem } from "../core/chunk";
 import { type Character, type Glossary, findHits } from "../core/glossary";
-import { itemsText, quoteIn } from "../core/text";
+import { itemsText } from "../core/text";
 import type { Message, Usage } from "../ports/llm";
 import { describeGender } from "./translate-words";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
@@ -18,7 +18,6 @@ export const povSchema = z
             start: z.number().int(),
             person: z.literal("first"),
             narrator: z.string().nullable(),
-            evidence: z.string(),
           })
           .strict(),
         z
@@ -26,7 +25,6 @@ export const povSchema = z
             start: z.number().int(),
             person: z.literal("third"),
             viewpoint: z.string().nullable(),
-            evidence: z.string(),
           })
           .strict(),
       ]),
@@ -38,7 +36,7 @@ export type PovAnswer = z.infer<typeof povSchema>;
 
 export interface RejectedPov {
   start: number;
-  reason: "not-a-text-line" | "duplicate-start" | "evidence-not-found";
+  reason: "not-a-text-line" | "duplicate-start";
   /** 第幾次回答被剔除的（analyzeChunk 才會填） */
   attempt?: number;
 }
@@ -105,7 +103,7 @@ export function buildPovMessage(args: {
 // ---------- 檢查 ----------
 
 /**
- * 視角：start 必須是這個大塊的文字段落；依據要在那一段裡；角色編號換成那個角色在這個大塊裡最常出現的叫法。
+ * 視角：start 必須是這個大塊的文字段落；角色編號換成那個角色在這個大塊裡最常出現的叫法。
  * 回傳的段落依 start 排序，第一段從大塊的第一個文字段落開始。
  */
 export function verifyPov(
@@ -133,19 +131,7 @@ export function verifyPov(
     else valid.push(segment);
   }
 
-  // 依據要在那一段的範圍內（到下一個有效段落開始之前）
-  const withEvidence = valid.filter((segment, i) => {
-    const next = valid[i + 1];
-    const text = lines
-      .filter((l) => l.index >= segment.start && (next === undefined || l.index < next.start))
-      .map((l) => l.text)
-      .join("\n");
-    if (quoteIn(text, segment.evidence)) return true;
-    rejected.push({ start: segment.start, reason: "evidence-not-found" });
-    return false;
-  });
-
-  const segments: PovSegment[] = withEvidence.map((segment) => {
+  const segments: PovSegment[] = valid.map((segment) => {
     const id = segment.person === "first" ? segment.narrator : segment.viewpoint;
     let form: string | null = null;
     if (id !== null) {
@@ -205,7 +191,6 @@ export const MAX_POV_ATTEMPTS = 2;
 const REJECT_REASON_TEXT: Record<RejectedPov["reason"], string> = {
   "not-a-text-line": "start 不是文本裡的段落編號",
   "duplicate-start": "start 和另一段重複",
-  "evidence-not-found": "evidence 在那一段的範圍裡找不到（必須從單一段落逐字照抄一句旁白）",
 };
 
 /** 上一次的回答沒有任何有效的視角時，告訴模型原因並要求重新輸出。 */
@@ -217,10 +202,7 @@ export function buildPovFeedback(rejected: readonly RejectedPov[], answerWasEmpt
     lines.push("你的 pov 裡每一段都沒有通過檢查：");
     for (const r of rejected) lines.push(`- start ${r.start}：${REJECT_REASON_TEXT[r.reason]}`);
   }
-  lines.push(
-    "請重新輸出完整的 JSON。pov 至少一段，第一段從文本的第一個段落開始；" +
-      "evidence 只能從那一段範圍內的某一個段落裡逐字照抄一句旁白，不跨段、不改寫、不取自對話。",
-  );
+  lines.push("請重新輸出完整的 JSON。pov 至少一段，第一段從文本的第一個段落開始。");
   return lines.join("\n");
 }
 

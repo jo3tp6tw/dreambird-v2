@@ -1,33 +1,29 @@
 import { z } from "zod";
 import type { ChapterItem } from "../core/chapter";
 import { type Character, findHits } from "../core/glossary";
-import { itemsText, quoteIn, textLines } from "../core/text";
+import { itemsText, textLines } from "../core/text";
 import type { Usage } from "../ports/llm";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
 
 // 流程三：讀一個小塊的前後文，補上模糊配對找不到的歸組，並判斷性別。
-// 只有文本明確寫出來才算，不確定就不回報；每一筆都要附原文依據，程式檢查依據真的在這個小塊裡。
+// 只有文本明確寫出來才算，不確定就不回報。
 
 export const mergeSchema = z
   .object({
-    same: z.array(z.object({ ids: z.array(z.string()), evidence: z.string() }).strict()),
-    genders: z.array(
-      z.object({ id: z.string(), gender: z.enum(["male", "female"]), evidence: z.string() }).strict(),
-    ),
+    same: z.array(z.object({ ids: z.array(z.string()) }).strict()),
+    genders: z.array(z.object({ id: z.string(), gender: z.enum(["male", "female"]) }).strict()),
   })
   .strict();
 
 export interface RejectedClaim {
   kind: "same" | "gender";
   ids: string[];
-  reason: "unknown-id" | "too-few" | "evidence-not-found";
+  reason: "unknown-id" | "too-few";
 }
 
 export interface MergeAnswer {
   groups: string[][];
-  /** groups 每一組的原文依據（同一個順序） */
-  groupEvidence: string[];
-  genders: { id: string; gender: "male" | "female"; evidence: string }[];
+  genders: { id: string; gender: "male" | "female" }[];
   rejected: RejectedClaim[];
 }
 
@@ -61,10 +57,8 @@ export function buildMergeMessage(
 export function verifyMerge(
   answer: z.infer<typeof mergeSchema>,
   knownIds: ReadonlySet<string>,
-  text: string,
 ): MergeAnswer {
   const groups: string[][] = [];
-  const groupEvidence: string[] = [];
   const genders: MergeAnswer["genders"] = [];
   const rejected: RejectedClaim[] = [];
 
@@ -72,18 +66,13 @@ export function verifyMerge(
     const ids = [...new Set(entry.ids)];
     if (ids.some((id) => !knownIds.has(id))) rejected.push({ kind: "same", ids, reason: "unknown-id" });
     else if (ids.length < 2) rejected.push({ kind: "same", ids, reason: "too-few" });
-    else if (!quoteIn(text, entry.evidence)) rejected.push({ kind: "same", ids, reason: "evidence-not-found" });
-    else {
-      groups.push(ids);
-      groupEvidence.push(entry.evidence);
-    }
+    else groups.push(ids);
   }
   for (const entry of answer.genders) {
     if (!knownIds.has(entry.id)) rejected.push({ kind: "gender", ids: [entry.id], reason: "unknown-id" });
-    else if (!quoteIn(text, entry.evidence)) rejected.push({ kind: "gender", ids: [entry.id], reason: "evidence-not-found" });
     else genders.push(entry);
   }
-  return { groups, groupEvidence, genders, rejected };
+  return { groups, genders, rejected };
 }
 
 export interface MergeResult extends MergeAnswer {
@@ -109,6 +98,6 @@ export async function judgeChunk(
     meta: callMeta("merge-characters", args),
   });
   const answer = mergeSchema.parse(result.object);
-  const verified = verifyMerge(answer, new Set(present.map((p) => p.character.id)), itemsText(args.items));
+  const verified = verifyMerge(answer, new Set(present.map((p) => p.character.id)));
   return { ...verified, usage: result.usage };
 }

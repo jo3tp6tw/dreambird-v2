@@ -27,6 +27,7 @@ import {
 import { locateChapter } from "../core/novel";
 import type { AnyStage } from "../core/stages";
 import { type PassageSource, collectPassages } from "../core/passages";
+import { itemsText } from "../core/text";
 import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
@@ -330,9 +331,10 @@ async function runClassify(ctx: Context): Promise<ClassifyReport> {
     );
     addUsage(ctx.usage, result.usage);
     report.rejected.push(...result.rejected.map((r) => ({ ids: r.ids, reason: r.reason })));
-    for (const [k, accepted] of result.groups.entries()) {
+    const passageText = passages.map((p) => p.text).join("\n\n");
+    for (const accepted of result.groups) {
       report.merges.push(
-        await applyMerge(ctx, redirect, accepted, result.groupEvidence[k], "classify", { index, total: groups.length }),
+        await applyMerge(ctx, redirect, accepted, passageText, "classify", { index, total: groups.length }),
       );
     }
   }
@@ -358,15 +360,16 @@ async function runMerge(ctx: Context): Promise<MergeReport> {
     addUsage(ctx.usage, result.usage);
 
     const merges: MergeEntry[] = [];
-    for (const [k, ids] of result.groups.entries()) {
-      merges.push(await applyMerge(ctx, redirect, ids, result.groupEvidence[k], "merge", { index, total: chunks.length }));
+    const chunkText = itemsText(items);
+    for (const ids of result.groups) {
+      merges.push(await applyMerge(ctx, redirect, ids, chunkText, "merge", { index, total: chunks.length }));
     }
     const genders: { id: string; gender: "male" | "female" }[] = [];
     for (const vote of result.genders) {
       const id = redirect.resolve(vote.id);
       ctx.state.glossary = addGenderVote(ctx.state.glossary, id, vote.gender, {
         chapter: ctx.chapterId,
-        quote: vote.evidence,
+        quote: `chunk:${index}`,
       });
       genders.push({ id, gender: vote.gender });
     }

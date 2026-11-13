@@ -115,7 +115,7 @@ describe("已經有譯名的角色也能合併", () => {
       if (input.meta?.step === "merge-characters" && input.meta.context?.chapterId === "c3") {
         const user = input.messages[0]?.content ?? "";
         const ids = [...user.slice(0, user.indexOf("【文本】")).matchAll(/\[(p\d+)\]/g)].map((m) => m[1]);
-        return { same: [{ ids, evidence: "나현이라고 불리던 백나현이 웃었다." }], genders: [] };
+        return { same: [{ ids }], genders: [] };
       }
       return scriptedHandler(input);
     });
@@ -222,13 +222,13 @@ describe("順序與狀態", () => {
   });
 });
 
-describe("證據檢查", () => {
-  it("模型捏造的依據與詞會被丟棄，不會進詞表", async () => {
+describe("詞與編號檢查", () => {
+  it("模型捏造的詞與無效編號會被丟棄，不會進詞表", async () => {
     const { deps, glossaryOnDisk } = setup((input) => {
       const step = input.meta?.step;
       if (step === "extract-names") return { characters: ["나현이"] };
       if (step === "extract-terms") return { terms: ["없는 용어", "나현이"] };
-      if (step === "merge-characters") return { same: [], genders: [{ id: "p1", gender: "male", evidence: "문장이 아니다" }] };
+      if (step === "merge-characters") return { same: [], genders: [{ id: "p99", gender: "male" }] };
       return scriptedHandler(input);
     });
     const report = await run(deps, "c1");
@@ -236,7 +236,7 @@ describe("證據檢查", () => {
       { kind: "term", value: "없는 용어", reason: "not-in-text" },
       { kind: "term", value: "나현이", reason: "is-name" }, // 人名提取已經收了，術語提取不能再收
     ]);
-    expect(report.merge?.chunks[0]?.rejected).toEqual([{ kind: "gender", ids: ["p1"], reason: "evidence-not-found" }]);
+    expect(report.merge?.chunks[0]?.rejected).toEqual([{ kind: "gender", ids: ["p99"], reason: "unknown-id" }]);
     const g = await glossaryOnDisk();
     expect(g.terms).toEqual([]);
     expect(g.characters[0]?.gender).toBe("unknown");
@@ -262,13 +262,13 @@ describe("合併的當下性別一男一女", () => {
       if (step === "judge-gender") return judge;
       if (step === "classify-characters") return { same: [] };
       if (step === "merge-characters" && input.meta?.context?.chapterId === "c1") {
-        const genders = maleVote ? [{ id: "p1", gender: "male", evidence: "나현이는 창가에 앉아 있었다." }] : [];
+        const genders = maleVote ? [{ id: "p1", gender: "male" }] : [];
         return { same: [], genders };
       }
       if (step === "merge-characters" && input.meta?.context?.chapterId === "c3") {
         const user = input.messages[0]?.content ?? "";
         const ids = [...user.slice(0, user.indexOf("【文本】")).matchAll(/\[(p\d+)\]/g)].map((m) => m[1]);
-        return { same: [{ ids, evidence }], genders: [] };
+        return { same: [{ ids }], genders: [] };
       }
       return scriptedHandler(input);
     });

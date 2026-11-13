@@ -58,7 +58,7 @@ function section(text: string, marker: string): string {
 function povAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
   const id = /\[(p\d+)\] 나현이/.exec(user)?.[1] ?? null;
-  return { pov: [{ start: 1, person: "first", narrator: id, evidence: "나현이는 형을 불렀다." }] };
+  return { pov: [{ start: 1, person: "first", narrator: id }] };
 }
 
 /** 假譯者：每段譯成「譯[編號]」，有「형」就加上 大哥，有「나현이」就加上 娜賢。 */

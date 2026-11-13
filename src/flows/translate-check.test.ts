@@ -87,8 +87,10 @@ function translateAnswer(input: LlmInput): unknown {
 function checkAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
   const current = section(user, "【這一段】\n");
-  const flagged = current.includes("哥哥") && section(user, "【要檢查的詞，以及它在前文出現過的段落】\n").includes("大哥");
-  return { issues: flagged ? [{ source: "형", current: "哥哥", previous: "大哥", reason: "同一個人" }] : [] };
+  const wordsSection = section(user, "【要檢查的詞，以及它在前文出現過的段落】\n");
+  const m = /■ \[(\d+)\] 형/.exec(wordsSection);
+  const flagged = current.includes("哥哥") && wordsSection.includes("大哥") && m !== null;
+  return { issues: flagged ? [{ id: Number(m[1]), current: "哥哥", previous: "大哥", reason: "同一個人" }] : [] };
 }
 
 function reviseAnswer(input: LlmInput): unknown {
@@ -102,7 +104,7 @@ function setup(options: { withMemory?: boolean; override?: (input: LlmInput) => 
     const answer = options.override?.(input);
     if (answer !== undefined) return answer;
     const step = input.meta?.step;
-    if (step === "pov") return { pov: [{ start: 1, person: "third", viewpoint: null, evidence: "나현이는 형을 불렀다." }] };
+    if (step === "pov") return { pov: [{ start: 1, person: "third", viewpoint: null }] };
     if (step === "translate-text") return translateAnswer(input);
     if (step === "check-consistency") return checkAnswer(input);
     if (step === "revise-text") return reviseAnswer(input);
@@ -167,7 +169,7 @@ describe("翻譯之後的檢查與修改", () => {
     // 第二個小塊：「哥哥」跟前文的「大哥」不一致 → 修改
     const checkMessage = calls("check-consistency")[0]?.messages[0]?.content ?? "";
     expect(checkMessage).toContain("原文：형은 대답하지 않았다.\n譯文：譯2哥哥");
-    expect(checkMessage).toContain("■ 형\n  - 原文：나현이는 형을 불렀다.\n    譯文：譯1大哥");
+    expect(checkMessage).toContain("■ [1] 형\n  - 原文：나현이는 형을 불렀다.\n    譯文：譯1大哥");
     expect(report.translateText?.chunks[1]?.checked).toEqual([
       {
         index: 2,
@@ -220,7 +222,7 @@ describe("翻譯之後的檢查與修改", () => {
     // 最近的三段，最像的在前；用的是第 1 章修改後的譯文
     expect(section(message, "【要檢查的詞，以及它在前文出現過的段落】\n")).toBe(
       [
-        "■ 형",
+        "■ [1] 형",
         "  - 原文：나현이는 다시 형을 불렀다.\n    譯文：譯4大哥",
         "  - 原文：형은 대답하지 않았다.\n    譯文：譯2大哥",
         "  - 原文：나현이는 형을 불렀다.\n    譯文：譯1大哥",
@@ -232,7 +234,7 @@ describe("翻譯之後的檢查與修改", () => {
     const { deps, calls, glossaryStage, novels } = setup({
       override: (input) =>
         input.meta?.step === "check-consistency"
-          ? { issues: [{ source: "형", current: "哥哥", previous: "兄長", reason: "模型自己想的譯法" }] }
+          ? { issues: [{ id: 1, current: "哥哥", previous: "兄長", reason: "模型自己想的譯法" }] }
           : undefined,
     });
     await glossaryStage();

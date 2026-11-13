@@ -13,7 +13,7 @@ export const checkSchema = z
     issues: z.array(
       z
         .object({
-          source: z.string(),
+          id: z.number().int(),
           /** 這一段的譯文裡，這個詞現在用的說法 */
           current: z.string(),
           /** 前文的譯文裡，這個詞用的說法 */
@@ -61,9 +61,9 @@ export interface RejectedIssue {
 }
 
 export function buildCheckMessage(input: CheckInput): string {
-  const words = input.words.map((w) => {
+  const words = input.words.map((w, i) => {
     const past = w.past.map((p) => `  - 原文：${p.source}\n    譯文：${p.translation}`);
-    return [`■ ${w.word}`, ...past].join("\n");
+    return [`■ [${i + 1}] ${w.word}`, ...past].join("\n");
   });
   return [
     `【這一段】\n原文：${input.source}\n譯文：${input.translation}`,
@@ -82,10 +82,10 @@ export function verifyIssues(answer: CheckAnswer, input: CheckInput): { issues: 
   const issues: Issue[] = [];
   const rejected: RejectedIssue[] = [];
   for (const entry of answer.issues) {
-    const source = entry.source.trim();
+    const word = entry.id >= 1 ? input.words[entry.id - 1] : undefined;
+    const source = word ? word.word : `#${entry.id}`;
     const current = entry.current.trim();
     const previous = entry.previous.trim();
-    const word = input.words.find((w) => w.word === source);
     if (!word) rejected.push({ source, reason: "not-requested" });
     else if (issues.some((i) => i.source === source)) rejected.push({ source, reason: "duplicate" });
     else if (current === "" || previous === "") rejected.push({ source, reason: "empty" });

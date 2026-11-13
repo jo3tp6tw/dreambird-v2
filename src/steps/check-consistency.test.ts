@@ -22,8 +22,8 @@ describe("檢查：輸入", () => {
   it("這一段的原文與譯文，每個詞底下列出前文的原文與當時的譯文；不附相似度和段落代碼", () => {
     const message = buildCheckMessage(input);
     expect(message).toContain("【這一段】\n原文：레벨이 올랐다. 포인트를 받았다.\n譯文：級別提升了。拿到了積分。");
-    expect(message).toContain("■ 레벨\n  - 原文：레벨, 그리고 경험치.\n    譯文：等級，以及經驗值。\n  - 原文：레벨 디자인.\n    譯文：關卡設計。");
-    expect(message).toContain("■ 포인트\n  - 原文：남은 포인트는 196이다.");
+    expect(message).toContain("■ [1] 레벨\n  - 原文：레벨, 그리고 경험치.\n    譯文：等級，以及經驗值。\n  - 原文：레벨 디자인.\n    譯文：關卡設計。");
+    expect(message).toContain("■ [2] 포인트\n  - 原文：남은 포인트는 196이다.");
     expect(message).not.toContain("0.93");
     expect(message).not.toContain("c1#4");
   });
@@ -34,8 +34,8 @@ describe("檢查：模型回報的問題要經過程式確認", () => {
     const { issues, rejected } = verifyIssues(
       {
         issues: [
-          { source: "레벨", current: " 級別 ", previous: "等級", reason: "都是角色的等級" },
-          { source: "포인트", current: "積分", previous: "分數", reason: "" }, // 前文沒有「分數」：模型自己想的
+          { id: 1, current: " 級別 ", previous: "等級", reason: "都是角色的等級" },
+          { id: 2, current: "積分", previous: "分數", reason: "" }, // 前文沒有「分數」：模型自己想的
         ],
       },
       input,
@@ -45,7 +45,7 @@ describe("檢查：模型回報的問題要經過程式確認", () => {
   });
 
   it("previous 只能來自同一個詞的前文，不能拿別的詞的前文", () => {
-    const { issues, rejected } = verifyIssues({ issues: [{ source: "포인트", current: "積分", previous: "等級", reason: "" }] }, input);
+    const { issues, rejected } = verifyIssues({ issues: [{ id: 2, current: "積分", previous: "等級", reason: "" }] }, input);
     expect(issues).toEqual([]);
     expect(rejected).toEqual([{ source: "포인트", reason: "previous-not-in-past" }]);
   });
@@ -54,25 +54,25 @@ describe("檢查：模型回報的問題要經過程式確認", () => {
     const { issues, rejected } = verifyIssues(
       {
         issues: [
-          { source: "없는말", current: "級別", previous: "等級", reason: "" },
-          { source: "레벨", current: "級別", previous: "等級", reason: "" },
-          { source: "레벨", current: "級別", previous: "關卡", reason: "" },
-          { source: "포인트", current: "", previous: "點數", reason: "" },
+          { id: 99, current: "級別", previous: "等級", reason: "" },
+          { id: 1, current: "級別", previous: "等級", reason: "" },
+          { id: 1, current: "級別", previous: "關卡", reason: "" },
+          { id: 2, current: "", previous: "點數", reason: "" },
         ],
       },
       input,
     );
     expect(issues.map((i) => i.source)).toEqual(["레벨"]);
     expect(rejected).toEqual([
-      { source: "없는말", reason: "not-requested" },
+      { source: "#99", reason: "not-requested" },
       { source: "레벨", reason: "duplicate" },
       { source: "포인트", reason: "empty" },
     ]);
 
-    expect(verifyIssues({ issues: [{ source: "포인트", current: "點數", previous: "點數", reason: "" }] }, input).rejected).toEqual([
+    expect(verifyIssues({ issues: [{ id: 2, current: "點數", previous: "點數", reason: "" }] }, input).rejected).toEqual([
       { source: "포인트", reason: "same" },
     ]);
-    expect(verifyIssues({ issues: [{ source: "포인트", current: "點券", previous: "點數", reason: "" }] }, input).rejected).toEqual([
+    expect(verifyIssues({ issues: [{ id: 2, current: "點券", previous: "點數", reason: "" }] }, input).rejected).toEqual([
       { source: "포인트", reason: "current-not-in-translation" },
     ]);
   });
@@ -84,7 +84,7 @@ describe("檢查：呼叫", () => {
     expect(await checkParagraph({ model: idle, systemPrompt: "S" }, { ...input, words: [] })).toBeUndefined();
     expect(idle.calls).toHaveLength(0);
 
-    const model = createFakeModel([JSON.stringify({ issues: [{ source: "레벨", current: "級別", previous: "等級", reason: "同一個意思" }] })]);
+    const model = createFakeModel([JSON.stringify({ issues: [{ id: 1, current: "級別", previous: "等級", reason: "同一個意思" }] })]);
     const result = await checkParagraph({ model, systemPrompt: "S" }, input);
     expect(result?.issues).toHaveLength(1);
     expect(model.calls[0]?.meta?.step).toBe("check-consistency");

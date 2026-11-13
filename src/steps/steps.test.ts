@@ -93,22 +93,15 @@ describe("流程三 classify", () => {
   const chars = glossary().characters;
   const passages = [{ chapterId: "1", text: "서하윤은 상태창을 열었다.\n그녀는 하윤이라고 불렸다." }];
 
-  it("依據在參考文本裡才接受；id 不在候選內、不足兩個、依據找不到都丟棄", () => {
+  it("id 不在候選內、不足兩個都丟棄", () => {
     const verified = verifyClassification(
       classifySchema.parse({
-        same: [
-          { ids: ["p1", "p3"], evidence: "그녀는 하윤이라고 불렸다." },
-          { ids: ["p1", "p99"], evidence: "그녀는 하윤이라고 불렸다." },
-          { ids: ["p1"], evidence: "그녀는 하윤이라고 불렸다." },
-          { ids: ["p1", "p3"], evidence: "原文裡沒有的句子" },
-        ],
+        same: [{ ids: ["p1", "p3"] }, { ids: ["p1", "p99"] }, { ids: ["p1"] }],
       }),
       new Set(["p1", "p3"]),
-      passages,
     );
     expect(verified.groups).toEqual([["p1", "p3"]]);
-    expect(verified.groupEvidence).toEqual(["그녀는 하윤이라고 불렸다."]); // 通過的每一組附上它的依據
-    expect(verified.rejected.map((r) => r.reason)).toEqual(["unknown-id", "too-few", "evidence-not-found"]);
+    expect(verified.rejected.map((r) => r.reason)).toEqual(["unknown-id", "too-few"]);
   });
 
   it("呼叫模型時，候選角色附上叫法與已有的譯名", async () => {
@@ -132,26 +125,22 @@ describe("流程三 merge", () => {
     expect(text).toContain("[標題] 1화 상태창");
   });
 
-  it("verifyMerge：依據必須在這段文本裡；id 必須在清單內", () => {
-    const text = "서하윤은 상태창을 열었다.\n그녀는 천둥 길드로 향했다.";
+  it("verifyMerge：id 必須在清單內且至少兩個", () => {
     const result = verifyMerge(
       mergeSchema.parse({
-        same: [{ ids: ["p1", "p2"], evidence: "그녀는 천둥 길드로 향했다." }, { ids: ["p1", "p2"], evidence: "沒有" }],
+        same: [{ ids: ["p1", "p2"] }, { ids: ["p1"] }, { ids: ["p1", "p9"] }],
         genders: [
-          { id: "p1", gender: "female", evidence: "그녀는 천둥 길드로 향했다." },
-          { id: "p1", gender: "male", evidence: "沒有" },
-          { id: "p9", gender: "male", evidence: "그녀는 천둥 길드로 향했다." },
+          { id: "p1", gender: "female" },
+          { id: "p9", gender: "male" },
         ],
       }),
       new Set(["p1", "p2"]),
-      text,
     );
     expect(result.groups).toEqual([["p1", "p2"]]);
-    expect(result.groupEvidence).toEqual(["그녀는 천둥 길드로 향했다."]);
     expect(result.genders.map((g) => [g.id, g.gender])).toEqual([["p1", "female"]]);
     expect(result.rejected.map((r) => `${r.kind}:${r.reason}`)).toEqual([
-      "same:evidence-not-found",
-      "gender:evidence-not-found",
+      "same:too-few",
+      "same:unknown-id",
       "gender:unknown-id",
     ]);
   });
@@ -164,9 +153,7 @@ describe("流程三 merge", () => {
   });
 
   it("呼叫模型並回傳驗證後的結果", async () => {
-    const model = createFakeModel([
-      JSON.stringify({ same: [], genders: [{ id: "p1", gender: "female", evidence: "그녀는 천둥 길드로 향했다." }] }),
-    ]);
+    const model = createFakeModel([JSON.stringify({ same: [], genders: [{ id: "p1", gender: "female" }] })]);
     const result = await judgeChunk(deps(model), { glossary: glossary(), items });
     expect(result?.genders).toHaveLength(1);
     expect(model.calls[0]?.meta?.step).toBe("merge-characters");

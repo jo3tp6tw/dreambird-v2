@@ -149,3 +149,58 @@ describe("PROFILES_FILE（啟動時載入）", () => {
     await expect(composeApp(env({ PROFILES_FILE: wrong }))).rejects.toThrow("格式有誤");
   });
 });
+
+describe("vllm 每步驟自己的連線", () => {
+  const base = buildProfiles({ provider: "vllm", model: "ornith", maxTokens: 100 });
+
+  it("baseUrl / apiKey / thinkingKwarg 只套到指定的步驟，其他步驟沒有 connection", () => {
+    const out = applyOverrides(
+      base,
+      parseProfileOverrides({
+        "translate-text": { model: "DeepSeek-V4.1-Flash", baseUrl: "http://ds:8010/v1", thinkingKwarg: "thinking" },
+      }),
+    );
+    const text = findProfile(out, FLOW_PROFILES["translate-text"]);
+    expect(text.model).toBe("DeepSeek-V4.1-Flash");
+    expect(text.provider === "vllm" && text.connection).toEqual({ baseUrl: "http://ds:8010/v1", thinkingKwarg: "thinking" });
+    const other = findProfile(out, FLOW_PROFILES.check);
+    expect(other.provider === "vllm" && other.connection).toBeUndefined();
+  });
+
+  it("非 vllm 的 provider 設 baseUrl 會被拒絕，網址格式不對也會被拒絕", () => {
+    const or = buildProfiles({ provider: "openrouter", model: "m", maxTokens: 1 });
+    expect(() => applyOverrides(or, parseProfileOverrides({ check: { baseUrl: "http://x/v1" } }))).toThrow(/只適用於 vllm/);
+    expect(() => parseProfileOverrides({ check: { baseUrl: "不是網址" } })).toThrow();
+  });
+});
+
+describe("vllm：其他模型的取樣參數（例如 DeepSeek-V4.1-Flash）", () => {
+  const base = buildProfiles({ provider: "vllm", model: "DeepSeek-V4.1-Flash", maxTokens: 100 });
+
+  it("topK、presencePenalty 設 null 會移除預設值；思考強度可以是整數或 max", () => {
+    const overrides = parseProfileOverrides({
+      "extract-names": { temperature: 1, topP: 0.95, topK: null, presencePenalty: null, reasoning: { effort: 70 } },
+      merge: { reasoning: { effort: "max" } },
+    });
+    const profiles = applyOverrides(base, overrides);
+    const names = findProfile(profiles, FLOW_PROFILES["extract-names"]);
+    expect(names.provider === "vllm" && names.options).toEqual({
+      maxTokens: 100,
+      temperature: 1,
+      topP: 0.95,
+      reasoningEffort: 70,
+    });
+    const merge = findProfile(profiles, FLOW_PROFILES.merge);
+    expect(merge.provider === "vllm" && merge.options.reasoningEffort).toBe("max");
+    // 沒覆寫的步驟維持預設
+    const terms = findProfile(profiles, FLOW_PROFILES["extract-terms"]);
+    expect(terms.provider === "vllm" && terms.options).toMatchObject({ topK: 20, presencePenalty: 1.5 });
+  });
+
+  it("整數與 max 的思考強度只適用於 vllm；範圍外的整數被拒絕", () => {
+    const or = buildProfiles({ model: "x/y", maxTokens: 100 });
+    expect(() => applyOverrides(or, parseProfileOverrides({ merge: { reasoning: { effort: 70 } } }))).toThrow(/只適用於 vllm/);
+    expect(() => applyOverrides(or, parseProfileOverrides({ merge: { reasoning: { effort: "max" } } }))).toThrow(/只適用於 vllm/);
+    expect(() => parseProfileOverrides({ merge: { reasoning: { effort: 0 } } })).toThrow();
+  });
+});

@@ -4,8 +4,9 @@ import { type Glossary, addExtraction, emptyGlossary, mergeCharacters, setTransl
 import { LlmError } from "../ports/llm";
 import { createFakeModel } from "../testing/fake-model";
 import { classifyGroup, classifySchema, verifyClassification } from "./classify-characters";
+import { changedNearOnly, verifyDecide, verifyRecord } from "./consistency";
 import { buildExtractNamesMessage, extractNames, verifyWords } from "./extract-names";
-import { buildExtractTermsMessage, dropNames, extractTerms } from "./extract-terms";
+import { buildExtractTermsMessage, dropNames, extractTerms, verifyLines } from "./extract-terms";
 import { buildMergeMessage, charactersInChunk, judgeChunk, mergeSchema, verifyMerge } from "./merge-characters";
 import { buildTranslateMessage, translateChunk, verifyTranslations, wordsToTranslate } from "./translate-words";
 
@@ -65,6 +66,38 @@ describe("流程二 extract-terms", () => {
     expect(text).toContain("【已收錄的術語（不要重複輸出）】\n상태창、천둥 길드");
     expect(text).not.toContain("이도현");
     expect(text).toContain("[標題] 1화 상태창");
+  });
+
+  it("文本每一行標上行號（用傳入的 item 索引，標題行再標 [標題]）", () => {
+    const text = buildExtractTermsMessage(glossary(), items, [10, 11, 12, 13]);
+    expect(text).toContain("[10] [標題] 1화 상태창");
+    expect(text).toContain("[11] 서하윤은 상태창을 열었다.");
+    expect(text).toContain("[13] 그녀는 천둥 길드로 향했다.");
+    expect(buildExtractTermsMessage(glossary(), items)).toContain("[1] 서하윤은 상태창을 열었다.");
+  });
+
+  it("引用檢查：行號要在這個大塊裡、那一行要真的含有這個詞，否則只是不記出處", () => {
+    const lines = verifyLines(
+      [
+        { term: "천둥 길드", line: 13 },
+        { term: "상태창", line: 99 },
+        { term: "마신", line: 11 },
+        { term: "열었다", line: undefined },
+      ],
+      items,
+      [10, 11, 12, 13],
+    );
+    expect(lines).toEqual({ "천둥 길드": 13 });
+  });
+
+  it("呼叫模型：術語附行號就記下出處；沒附行號（舊格式）也照收", async () => {
+    const g = emptyGlossary();
+    const model = createFakeModel([
+      JSON.stringify({ terms: [{ term: "상태창", line: 11 }, { term: "천둥 길드", line: 11 }, "열었다"] }),
+    ]);
+    const result = await extractTerms(deps(model), { glossary: g, items, indexes: [10, 11, 12, 13] });
+    expect(result?.terms).toEqual(["상태창", "천둥 길드", "열었다"]);
+    expect(result?.lines).toEqual({ 상태창: 11 }); // 천둥 길드 不在第 11 行 → 不記出處
   });
 
   it("跟任何人名叫法完全相同的詞去掉，其他留下", () => {
@@ -199,6 +232,30 @@ describe("流程五、六 translate-names／translate-terms", () => {
     expect(result.rejected.map((r) => r.reason)).toEqual(["duplicate", "not-requested", "empty"]);
   });
 
+  it("翻人名：is_name 是 false 的詞不收譯名，列進 notNames；翻術語時不理會這個欄位", () => {
+    const answer = {
+      translations: [
+        { source: "서하윤", is_name: true, translation: "徐夏潤" },
+        { source: "상태창", is_name: false, translation: "狀態視窗" },
+        { source: "하윤", translation: "夏潤" }, // 舊格式沒有 is_name：視為人名
+      ],
+    };
+    const names = verifyTranslations(answer, new Set(["서하윤", "상태창", "하윤"]), "person");
+    expect(names.translations).toEqual([{ source: "서하윤", translation: "徐夏潤" }, { source: "하윤", translation: "夏潤" }]);
+    expect(names.notNames).toEqual(["상태창"]);
+
+    const terms = verifyTranslations(answer, new Set(["상태창"]), "term");
+    expect(terms.translations).toEqual([{ source: "상태창", translation: "狀態視窗" }]);
+    expect(terms.notNames).toEqual([]);
+  });
+
+  it("翻人名的呼叫：模型回報不是人名的詞，結果的 notNames 帶出來", async () => {
+    const model = createFakeModel([JSON.stringify({ translations: [{ source: "서하윤", is_name: false, translation: "某物" }] })]);
+    const r = await translateChunk(deps(model), { glossary: glossary(), items, kind: "person" });
+    expect(r?.notNames).toEqual(["서하윤"]);
+    expect(r?.translations).toEqual([]);
+  });
+
   it("沒有要翻譯的詞時不呼叫模型；模型錯誤原樣丟出", async () => {
     const model = createFakeModel(["{}"]);
     const none = parseChapter([{ paragraph: "아무도 없다." }]);
@@ -219,5 +276,48 @@ describe("流程五、六 translate-names／translate-terms", () => {
     expect(b?.translations).toEqual([{ source: "상태창", translation: "狀態視窗" }]);
     expect(b?.rejected).toEqual([{ source: "서하윤", reason: "not-requested" }]);
     expect(terms.calls[0]?.meta?.step).toBe("translate-terms");
+  });
+});
+
+describe("多章用詞檢查 consistency", () => {
+  it("記錄：譯法必須逐字出現在那一段的譯文裡；沒有對應時是空陣列", () => {
+    const input = {
+      word: "출시",
+      items: [
+        { source: "출시 초기", translation: "上市初期" },
+        { source: "출시했다", translation: "推出了" },
+      ],
+    };
+    const out = verifyRecord(
+      { items: [{ id: 1, renderings: ["上市", "上市", "發售"], sense: "發行" }, { id: 2, renderings: [], sense: "推出" }, { id: 9, renderings: ["x"], sense: "" }] },
+      input,
+    );
+    expect(out.items).toEqual([{ renderings: ["上市"], sense: "發行" }, { renderings: [], sense: "推出" }]);
+    expect(out.dropped).toBe(1);
+  });
+
+  it("初步判斷：至少兩種譯法、統一用詞在組內、同一個譯法只能在一組", () => {
+    const row = (rendering: string) => ({ rendering, count: 1, senses: [], examples: [] });
+    const input = { word: "출시", renderings: [row("上市"), row("推出"), row("發售")] };
+    const out = verifyDecide(
+      {
+        groups: [
+          { ids: [1, 2], target: 1, reason: "同一件事" },
+          { ids: [2, 3], target: 3, reason: "重複" },
+          { ids: [3], target: 3, reason: "只有一個" },
+          { ids: [1, 3], target: 2, reason: "統一用詞不在組內" },
+        ],
+      },
+      input,
+    );
+    expect(out.suspects).toEqual([{ renderings: ["上市", "推出"], target: "上市", reason: "同一件事" }]);
+    expect(out.rejected).toBe(3);
+  });
+
+  it("修改後確認：改動只能在原本譯法附近", () => {
+    const before = "那天晚上，大家都在討論遊戲推出初期的事情，只有他一個人默默地看著窗外的雨。";
+    expect(changedNearOnly(before, before.replace("推出", "上市"), ["推出"])).toBe(true);
+    expect(changedNearOnly(before, before.replace("推出", "上市").replace("窗外的雨", "窗外的雪"), ["推出"])).toBe(false);
+    expect(changedNearOnly(before, before.replace("那天晚上", "那天夜裡").replace("推出", "上市"), ["推出"])).toBe(false);
   });
 });

@@ -46,7 +46,7 @@ def noun_spans(tokens, text: str) -> list[tuple[str, int, int]]:
 
 
 class Featurizer:
-    def __init__(self, model_dir: str | None = None, threads: int = 4):
+    def __init__(self, model_dir: str | None = None, threads: int = 4, device: str | None = None):
         import torch
         from kiwipiepy import Kiwi
         from transformers import AutoModel, AutoTokenizer
@@ -54,11 +54,13 @@ class Featurizer:
         model_dir = model_dir or os.environ.get("BGE_MODEL_DIR")
         if not model_dir or not os.path.isdir(model_dir):
             raise RuntimeError(f"找不到 BGE 模型資料夾（BGE_MODEL_DIR）：{model_dir}")
+        # 預設 cpu；設 BGE_DEVICE=cuda:1 可放到 GPU（例如和 LLM 分開卡）
+        self.device = device or os.environ.get("BGE_DEVICE", "cpu")
         torch.set_num_threads(threads)  # 不要搶走翻譯模型的 CPU
         self.torch = torch
         self.kiwi = Kiwi()
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
-        self.model = AutoModel.from_pretrained(model_dir).eval()
+        self.model = AutoModel.from_pretrained(model_dir).eval().to(self.device)
 
     def __call__(self, text: str) -> list[Noun]:
         spans = noun_spans(self.kiwi.tokenize(text), text)
@@ -67,7 +69,8 @@ class Featurizer:
         with self.torch.no_grad():
             enc = self.tokenizer(text, return_tensors="pt", return_offsets_mapping=True, truncation=True, max_length=MAX_TOKENS)
             offsets = enc.pop("offset_mapping")[0].tolist()
-            hidden = self.model(**enc, output_hidden_states=True).hidden_states[LAYER][0].numpy()
+            enc = {k: v.to(self.device) for k, v in enc.items()}
+            hidden = self.model(**enc, output_hidden_states=True).hidden_states[LAYER][0].float().cpu().numpy()
         nouns = []
         for word, start, end in spans:
             index = [i for i, (a, b) in enumerate(offsets) if b > a and a < end and b > start]

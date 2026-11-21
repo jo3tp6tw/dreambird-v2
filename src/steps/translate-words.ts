@@ -16,6 +16,19 @@ export const translateSchema = z
   })
   .strict();
 
+/**
+ * 翻人名時多一個判斷：這個詞是不是真的人名。收進人名表的詞可能其實是物品、設定用語或一般詞
+ * （提取時一次只看一章，看不出來）；翻譯時的參考段落帶著第一次出現的位置，比較看得出來。
+ * is_name 是 false 的詞，退回術語那邊用意思翻。舊的回答沒有這個欄位時視為人名。
+ */
+export const translateNamesSchema = z
+  .object({
+    translations: z.array(z.object({ source: z.string(), is_name: z.boolean().optional(), translation: z.string() }).strict()),
+  })
+  .strict();
+
+const schemaFor = (kind: WordKind) => (kind === "person" ? translateNamesSchema : translateSchema);
+
 export interface RejectedTranslation {
   source: string;
   reason: "not-requested" | "empty" | "duplicate";
@@ -46,6 +59,8 @@ export interface WordEntry {
   genderLabel?: string;
   /** 同一角色、已有譯名的其他叫法 */
   siblings: { source: string; translation: string }[];
+  /** 多章模式：同一角色、這一批一起翻的其他叫法（還沒有譯名） */
+  batchSiblings?: string[];
   related: { source: string; translation: string }[];
 }
 
@@ -62,6 +77,9 @@ export function renderTranslateMessage(
     if (w.genderLabel) parts.push(`性別：${w.genderLabel}`);
     if (w.siblings.length > 0) {
       parts.push(`同一角色的其他叫法：${w.siblings.map((f) => `${f.source}→${f.translation}`).join("、")}`);
+    }
+    if (w.batchSiblings && w.batchSiblings.length > 0) {
+      parts.push(`同一角色、這次一起翻的叫法：${w.batchSiblings.join("、")}`);
     }
     if (w.related.length > 0) {
       parts.push(`看起來相關、已翻譯的詞（不一定是同一個人或同一個東西）：${w.related.map((r) => `${r.source}→${r.translation}`).join("、")}`);
@@ -117,29 +135,37 @@ export function buildTranslateMessage(
 }
 
 export function verifyTranslations(
-  answer: z.infer<typeof translateSchema>,
+  answer: { translations: { source: string; translation: string; is_name?: boolean | undefined }[] },
   requested: ReadonlySet<string>,
-): { translations: { source: string; translation: string }[]; rejected: RejectedTranslation[] } {
+  kind: WordKind = "term",
+): { translations: { source: string; translation: string }[]; rejected: RejectedTranslation[]; notNames: string[] } {
   const translations: { source: string; translation: string }[] = [];
   const rejected: RejectedTranslation[] = [];
+  const notNames: string[] = [];
   const seen = new Set<string>();
   for (const entry of answer.translations) {
     const source = entry.source.trim();
     const translation = entry.translation.trim();
     if (!requested.has(source)) rejected.push({ source, reason: "not-requested" });
-    else if (translation === "") rejected.push({ source, reason: "empty" });
     else if (seen.has(source)) rejected.push({ source, reason: "duplicate" });
+    else if (kind === "person" && entry.is_name === false) {
+      // 不是人名：不收譯名，退回術語（那邊用意思翻）
+      seen.add(source);
+      notNames.push(source);
+    } else if (translation === "") rejected.push({ source, reason: "empty" });
     else {
       seen.add(source);
       translations.push({ source, translation });
     }
   }
-  return { translations, rejected };
+  return { translations, rejected, notNames };
 }
 
 export interface TranslateResult {
   translations: { source: string; translation: string }[];
   rejected: RejectedTranslation[];
+  /** 翻人名時被判斷為「不是人名」的詞（之後改走術語階段）；舊的暫存結果沒有這個欄位 */
+  notNames?: string[];
   usage: Usage;
 }
 
@@ -154,11 +180,69 @@ export async function translateChunk(
   const result = await deps.model.generate({
     system: deps.systemPrompt,
     messages: [{ role: "user", content: buildTranslateMessage(args.glossary, words, args.items, args.references) }],
-    output: { type: "json", schema: translateSchema },
+    output: { type: "json", schema: schemaFor(args.kind) },
     ...(args.signal && { signal: args.signal }),
     meta: callMeta(args.kind === "person" ? "translate-names" : "translate-terms", args),
   });
-  const answer = translateSchema.parse(result.object);
-  const verified = verifyTranslations(answer, new Set(words.map((w) => w.source)));
+  const answer = schemaFor(args.kind).parse(result.object);
+  const verified = verifyTranslations(answer, new Set(words.map((w) => w.source)), args.kind);
+  return { ...verified, usage: result.usage };
+}
+
+// ---------- 多章模式：一批詞一次翻（文檔 03 §8.6） ----------
+
+/** 給模型的說明：文本不是連續的一段，而是這批詞在作品各處出現的段落；同一批有相同部分的詞要一致。 */
+const BATCH_NOTE =
+  "（以下是這些詞在作品各處出現的段落，依章節順序排列，段落之間不一定相連。" +
+  "清單裡的詞如果有相同的部分（同樣的字），那一部分要用一樣的譯法。）";
+
+/**
+ * 組多章模式一批的 user 訊息：格式與逐章的相同（同一份 system prompt），文本換成這批詞的參考段落。
+ * 參考資訊只用已經定案的譯名。
+ */
+export function buildBatchTranslateMessage(
+  glossary: Glossary,
+  words: readonly Word[],
+  passagesText: string,
+  strategy: ReferenceStrategy = DEFAULT_REFERENCES,
+): string {
+  const translated = allWords(glossary).filter((w): w is Word & { translation: string } => w.translation !== undefined);
+  const inBatch = new Set(words.map((w) => w.source));
+  const entries: WordEntry[] = words.map((w) => {
+    const character = w.kind === "person" && w.characterId ? findCharacter(glossary, w.characterId) : undefined;
+    const others = character ? character.forms.filter((f) => f.source !== w.source) : [];
+    return {
+      source: w.source,
+      kind: w.kind,
+      ...(character && { genderLabel: genderLabel(character.gender) }),
+      siblings: others.filter((f) => f.translation).map((f) => ({ source: f.source, translation: f.translation as string })),
+      batchSiblings: others.filter((f) => !f.translation && inBatch.has(f.source)).map((f) => f.source),
+      related: relatedFor(w, translated, strategy),
+    };
+  });
+  const forTerms = words.some((w) => w.kind === "term");
+  return renderTranslateMessage(
+    entries,
+    `${BATCH_NOTE}\n\n${passagesText}`,
+    forTerms ? chunkTermsFor(passagesText, translated, strategy) : [],
+    forTerms ? translated.filter((w) => w.kind === "person" && passagesText.includes(w.source)) : [],
+  );
+}
+
+/** 多章模式：翻一批詞（words 不能是空的）。 */
+export async function translateBatch(
+  deps: StepDeps,
+  args: { glossary: Glossary; words: readonly Word[]; passagesText: string; references?: ReferenceStrategy } & CallOptions,
+): Promise<TranslateResult> {
+  const kind = args.words[0]?.kind ?? "person";
+  const result = await deps.model.generate({
+    system: deps.systemPrompt,
+    messages: [{ role: "user", content: buildBatchTranslateMessage(args.glossary, args.words, args.passagesText, args.references) }],
+    output: { type: "json", schema: schemaFor(kind) },
+    ...(args.signal && { signal: args.signal }),
+    meta: callMeta(kind === "person" ? "translate-names" : "translate-terms", args),
+  });
+  const answer = schemaFor(kind).parse(result.object);
+  const verified = verifyTranslations(answer, new Set(args.words.map((w) => w.source)), kind);
   return { ...verified, usage: result.usage };
 }

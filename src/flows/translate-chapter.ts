@@ -10,7 +10,7 @@ import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
-import type { ParagraphOrder, WordMemory } from "../ports/word-memory";
+import type { ParagraphOrder, WordLookup, WordMemory } from "../ports/word-memory";
 import { type CheckWord, type Issue, type RejectedIssue, checkParagraph } from "../steps/check-consistency";
 import { reviseParagraph } from "../steps/revise-text";
 import type { StepDeps } from "../steps/step";
@@ -41,6 +41,10 @@ export interface TranslationDeps {
     /** 檢查、修改：要跟前文記憶一起提供才會執行 */
     check?: StepDeps;
     revise?: StepDeps;
+    /** 多章模式的用詞檢查：記錄譯法、初步判斷、逐段判斷（修改沿用 revise）；要跟前文記憶一起提供才會執行 */
+    record?: StepDeps;
+    decide?: StepDeps;
+    judge?: StepDeps;
   };
   /** 前文記憶；有的話（而且有檢查、修改兩個步驟）翻譯後會檢查用詞是否跟前文一致，沒有就不檢查 */
   memory?: WordMemory;
@@ -129,9 +133,9 @@ export interface TranslationReport {
   usage: Usage;
 }
 
-// ---------- 內部 ----------
+// ---------- 內部（多章翻譯流程 batch-translation.ts 共用） ----------
 
-interface Context {
+export interface Context {
   deps: TranslationDeps;
   novelId: string;
   chapterId: string;
@@ -148,7 +152,7 @@ interface Context {
   runId: string;
 }
 
-function callFor(ctx: Context, stage: TranslationStage, index: number, total: number) {
+export function callFor(ctx: Context, stage: TranslationStage, index: number, total: number) {
   return {
     ...ctx.call,
     context: {
@@ -162,13 +166,13 @@ function callFor(ctx: Context, stage: TranslationStage, index: number, total: nu
   };
 }
 
-function addUsage(total: Usage, u: Usage): void {
+export function addUsage(total: Usage, u: Usage): void {
   total.inputTokens += u.inputTokens;
   total.outputTokens += u.outputTokens;
   if (u.cachedInputTokens !== undefined) total.cachedInputTokens = (total.cachedInputTokens ?? 0) + u.cachedInputTokens;
 }
 
-async function guard<T>(
+export async function guard<T>(
   stage: TranslationStage,
   unit: { index: number; total: number },
   work: () => Promise<T>,
@@ -180,7 +184,7 @@ async function guard<T>(
   }
 }
 
-async function persist(ctx: Context): Promise<void> {
+export async function persist(ctx: Context): Promise<void> {
   await ctx.deps.analyses.save(ctx.novelId, ctx.state.analysis);
 }
 
@@ -189,7 +193,7 @@ function limitsOf(deps: TranslationDeps): ChunkLimits {
 }
 
 /** 翻譯正文用的上限：小塊沒指定時用翻譯自己的預設值。 */
-function translateLimitsOf(deps: TranslationDeps): ChunkLimits {
+export function translateLimitsOf(deps: TranslationDeps): ChunkLimits {
   const limits = limitsOf(deps);
   return { ...limits, smallMaxChars: deps.limits?.smallMaxChars ?? Math.min(TRANSLATE_CHUNK_CHARS, limits.bigMaxChars) };
 }
@@ -201,13 +205,13 @@ export function isTranslationStageDone(analysis: ChapterAnalysis | undefined, st
   return analysis.title !== undefined;
 }
 
-function completedTranslationStages(analysis: ChapterAnalysis | undefined): TranslationStage[] {
+export function completedTranslationStages(analysis: ChapterAnalysis | undefined): TranslationStage[] {
   return TRANSLATION_STAGES.filter((s) => isTranslationStageDone(analysis, s));
 }
 
 // ---------- 視角（大塊） ----------
 
-async function runPov(ctx: Context): Promise<PovReport> {
+export async function runPov(ctx: Context): Promise<PovReport> {
   const plan = planChunks(ctx.items, limitsOf(ctx.deps));
   const report: PovReport = { chunks: [], pov: [] };
   const segments: PovSegment[] = [];
@@ -252,7 +256,7 @@ async function runPov(ctx: Context): Promise<PovReport> {
 // ---------- 翻譯正文（小塊，依序） ----------
 
 /** 標題不在這個流程翻譯，留 null 給之後的標題流程；skip 原樣複製。 */
-function toTranslatedItem(item: ChapterItem, text: string | undefined, index: number): TranslationItem {
+export function toTranslatedItem(item: ChapterItem, text: string | undefined, index: number): TranslationItem {
   if ("skip" in item) return item;
   if ("title" in item) return { title: null };
   if (text === undefined) throw new Error(`第 ${index} 段沒有譯文`);
@@ -260,7 +264,7 @@ function toTranslatedItem(item: ChapterItem, text: string | undefined, index: nu
 }
 
 /** 這一章的正文段落（原文），依段落編號排序。 */
-function sourceParagraphs(items: readonly ChapterItem[]): { index: number; source: string }[] {
+export function sourceParagraphs(items: readonly ChapterItem[]): { index: number; source: string }[] {
   return items.flatMap((item, index) => ("paragraph" in item ? [{ index, source: item.paragraph }] : []));
 }
 
@@ -269,9 +273,9 @@ function sourceParagraphs(items: readonly ChapterItem[]): { index: number; sourc
 /** 每個詞最多對照幾段前文。 */
 export const CHECK_TOP = 3;
 
-const paragraphKey = (chapterId: string, index: number): string => `${chapterId}#${index}`;
+export const paragraphKey = (chapterId: string, index: number): string => `${chapterId}#${index}`;
 
-interface Checker {
+export interface Checker {
   memory: WordMemory;
   check: StepDeps;
   revise: StepDeps;
@@ -344,46 +348,63 @@ async function checkChunk(
   const checked: ParagraphCheck[] = [];
 
   for (const [i, paragraph] of paragraphs.entries()) {
-    const words: CheckWord[] = (lookups[i] ?? []).flatMap((lookup) => {
-      const past = lookup.hits.flatMap((hit) => {
-        const text = checker.texts.get(hit.key);
-        return text ? [{ key: hit.key, ...text, similarity: hit.similarity }] : [];
-      });
-      return past.length > 0 ? [{ word: lookup.word, past }] : [];
-    });
+    const words = checkWords(checker, lookups[i] ?? []);
     if (words.length === 0) continue;
-
-    const result = await checkParagraph(checker.check, { source: paragraph.source, translation: paragraph.translation, words, ...call });
-    if (!result) continue;
-    addUsage(ctx.usage, result.usage);
-    const entry: ParagraphCheck = {
-      index: paragraph.index,
-      words: words.map((w) => ({ word: w.word, past: w.past.map((p) => ({ key: p.key, similarity: p.similarity })) })),
-      issues: result.issues,
-      rejected: result.rejected,
-    };
-
-    const revision = await reviseParagraph(checker.revise, {
-      source: paragraph.source,
-      translation: paragraph.translation,
-      issues: result.issues,
-      ...call,
-    });
-    if (revision) {
-      addUsage(ctx.usage, revision.usage);
-      entry.revision = {
-        before: paragraph.translation,
-        after: revision.text,
-        changed: revision.changed,
-        unresolved: revision.unresolved,
-        ...(revision.rejected && { rejected: revision.rejected }),
-      };
-      if (revision.changed) revised.set(paragraph.index, revision.text);
-    }
-    checked.push(entry);
+    const outcome = await checkOne(checker, paragraph, words, call);
+    if (!outcome) continue;
+    addUsage(ctx.usage, outcome.usage);
+    if (outcome.entry.revision?.changed) revised.set(paragraph.index, outcome.entry.revision.after);
+    checked.push(outcome.entry);
   }
 
   return { lines: lines.map((line) => ({ index: line.index, text: revised.get(line.index) ?? line.text })), checked };
+}
+
+/** 前文記憶查到的段落換成「原文＋譯文」（譯文取 checker.texts 目前的版本）；沒有譯文的前文略過。 */
+export function checkWords(checker: Pick<Checker, "texts">, lookups: readonly WordLookup[]): CheckWord[] {
+  return lookups.flatMap((lookup) => {
+    const past = lookup.hits.flatMap((hit) => {
+      const text = checker.texts.get(hit.key);
+      return text ? [{ key: hit.key, ...text, similarity: hit.similarity }] : [];
+    });
+    return past.length > 0 ? [{ word: lookup.word, past }] : [];
+  });
+}
+
+/** 檢查一段：問一次模型，有問題就整句重寫。回傳檢查紀錄與用量；模型沒有回應時是 undefined。 */
+export async function checkOne(
+  checker: Pick<Checker, "check" | "revise">,
+  paragraph: { index: number; source: string; translation: string },
+  words: CheckWord[],
+  call: ReturnType<typeof callFor>,
+): Promise<{ entry: ParagraphCheck; usage: Usage } | undefined> {
+  const result = await checkParagraph(checker.check, { source: paragraph.source, translation: paragraph.translation, words, ...call });
+  if (!result) return undefined;
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  addUsage(usage, result.usage);
+  const entry: ParagraphCheck = {
+    index: paragraph.index,
+    words: words.map((w) => ({ word: w.word, past: w.past.map((p) => ({ key: p.key, similarity: p.similarity })) })),
+    issues: result.issues,
+    rejected: result.rejected,
+  };
+  const revision = await reviseParagraph(checker.revise, {
+    source: paragraph.source,
+    translation: paragraph.translation,
+    issues: result.issues,
+    ...call,
+  });
+  if (revision) {
+    addUsage(usage, revision.usage);
+    entry.revision = {
+      before: paragraph.translation,
+      after: revision.text,
+      changed: revision.changed,
+      unresolved: revision.unresolved,
+      ...(revision.rejected && { rejected: revision.rejected }),
+    };
+  }
+  return { entry, usage };
 }
 
 /** 這個小塊做完之後，它就成為後面小塊的前文。 */
@@ -492,7 +513,7 @@ async function runTranslateText(ctx: Context): Promise<TranslateTextReport> {
 /**
  * 前一章標題的原文與譯文。前一章有標題卻還沒翻譯時擋下來（第一章、前一章沒有標題時回傳空陣列）。
  */
-async function previousTitles(deps: TranslationDeps, novelId: string, previousId: string | undefined): Promise<BilingualLine[]> {
+export async function previousTitles(deps: TranslationDeps, novelId: string, previousId: string | undefined): Promise<BilingualLine[]> {
   if (!previousId) return [];
   const source = await deps.novels.getSource(novelId, previousId);
   const titles = source.flatMap((item, index) => ("title" in item ? [{ index, source: item.title }] : []));
@@ -557,7 +578,7 @@ async function runTranslateTitle(ctx: Context): Promise<TranslateTitleReport> {
 
 // ---------- 入口 ----------
 
-interface Opened {
+export interface Opened {
   glossary: Glossary;
   analysis: ChapterAnalysis | undefined;
   previousId: string | undefined;
@@ -565,7 +586,7 @@ interface Opened {
   earlierIds: string[];
 }
 
-async function open(deps: TranslationDeps, novelId: string, chapterId: string): Promise<Opened> {
+export async function open(deps: TranslationDeps, novelId: string, chapterId: string): Promise<Opened> {
   const manifest = await deps.novels.getManifest(novelId);
   const position = locateChapter(manifest, chapterId);
   if (!position) throw new NovelStoreError(`清單中找不到章節: ${chapterId}`, "not-found");
@@ -580,13 +601,18 @@ async function open(deps: TranslationDeps, novelId: string, chapterId: string): 
   };
 }
 
-function assertGlossaryDone(glossary: Glossary, chapterId: string): void {
+export function assertGlossaryDone(glossary: Glossary, chapterId: string): void {
   if (!isChapterDone(glossary, chapterId)) {
     throw new PipelineError(`第 ${chapterId} 章的詞表流程（提取、分類、合併、譯名）還沒完成，不能翻譯`, "glossary-not-done");
   }
 }
 
-async function buildContext(deps: TranslationDeps, args: TranslationArgs, opened: Opened): Promise<Context> {
+export async function buildContext(
+  deps: TranslationDeps,
+  args: TranslationArgs,
+  opened: Opened,
+  shared?: { runId: string },
+): Promise<Context> {
   const items = await deps.novels.getSource(args.novelId, args.chapterId);
   return {
     deps,
@@ -600,7 +626,7 @@ async function buildContext(deps: TranslationDeps, args: TranslationArgs, opened
     state: { analysis: opened.analysis ?? emptyAnalysis(args.chapterId) },
     usage: { inputTokens: 0, outputTokens: 0 },
     call: { ...(args.signal && { signal: args.signal }), ...(args.traceId && { traceId: args.traceId }) },
-    runId: randomUUID().slice(0, 8),
+    runId: shared?.runId ?? randomUUID().slice(0, 8),
   };
 }
 

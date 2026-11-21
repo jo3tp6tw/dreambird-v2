@@ -32,8 +32,10 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 |---|---|
 | `GET /health` | 存活檢查 |
 | `GET /novels/:novelId/glossary` | 讀取詞表；還沒有則回空詞表 |
+| `POST /novels/:novelId/glossary/batch` | 多章模式（選用，文檔 03 §8.5）：本體 `{ "from", "to", "concurrency"?, "through"?, "bigMaxChars"?, "smallMaxChars"? }`，把這段章節一起跑階段一到四；`through: "translate-terms"` 時接著跑五、六（文檔 03 §8.6）。回傳 `ran`（這次跑的階段）、`reports`（每章的報告）、`reusedCalls`（取用暫存的次數）、`usage` |
+| `POST /novels/:novelId/translate/batch` | 多章翻譯（選用，文檔 05 §9.5）：本體 `{ "from", "to", "concurrency"?, "check"?, "bigMaxChars"?, "smallMaxChars"? }`，把這段章節一起翻譯（視角、正文初譯＋依序檢查、標題）；`check: false` 不檢查，直接採用初譯。回傳格式同多章詞表流程 |
 | `POST /novels/:novelId/chapters/:chapterId/process` | 對該章節把還沒完成的階段依序跑完（提取、分類、合併與定性別、譯名；同步，跑完才回應） |
-| `POST /novels/:novelId/chapters/:chapterId/translate` | 翻譯（文檔 05）：把還沒完成的翻譯前分析、翻譯正文、翻譯標題依序跑完；翻譯沒完成時從斷掉的小塊繼續。這一章的詞表流程要先完成（否則 `glossary_not_done`）；標題翻譯要求前一章的標題已翻譯（否則 `previous_not_done`） |
+| `POST /novels/:novelId/chapters/:chapterId/translate` | 翻譯（文檔 05）：把還沒完成的翻譯前分析、翻譯正文、翻譯標題依序跑完；翻譯沒完成時從斷掉的小塊繼續。本體可帶 `check: false`（不檢查用詞，直接採用初譯；預設會檢查）。這一章的詞表流程要先完成（否則 `glossary_not_done`）；標題翻譯要求前一章的標題已翻譯（否則 `previous_not_done`） |
 | `GET /novels/:novelId/chapters/:chapterId/translation` | 讀取譯文；還沒有則 404 |
 | `GET /novels/:novelId/chapters/:chapterId/analysis` | 讀取分析檔：視角、暫時術語、翻譯進度與章節術語；還沒有則 404 |
 | `GET /novels/:novelId/chapters/:chapterId/stages` | 七個階段（詞表四個、翻譯三個）各自是否完成、有沒有存下報告；翻譯進行中附已完成的小塊數 |
@@ -104,6 +106,7 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | 409 | `stage_order` | 這個階段之前的階段還沒完成 |
 | 409 | `later_stages_done` | 要重跑的階段之後的階段已完成，要先重設 |
 | 409 | `later_chapters_processed` | 之後的章節已經開始處理，不能再動這一章 |
+| 409 | `batch_range` | 多章模式：範圍顛倒、`concurrency` 不合法，或範圍內各章的進度不一致 |
 | 422 | `invalid_data` | 章節檔、清單或詞表檔格式錯誤 |
 | 429 | `llm_rate_limit` | 供應商限流（帶 `Retry-After`） |
 | 502 | `llm_*` | 供應商錯誤：`auth`、`quota`、`schema_validation`、`server`… |

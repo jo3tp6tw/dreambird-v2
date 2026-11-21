@@ -2,9 +2,11 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Hono } from "hono";
 import { createFsAnalysisStore } from "../adapters/analysis-store/fs";
+import { createFsBatchCheckpointStore } from "../adapters/batch-checkpoint-store/fs";
 import { createFsGlossaryStore } from "../adapters/glossary-store/fs";
 import { createOpenRouterAdapter } from "../adapters/llm/openrouter";
 import { createPolyStrataAdapter } from "../adapters/llm/polystrata";
+import { createVllmAdapter } from "../adapters/llm/vllm";
 import { createFsNovelStore } from "../adapters/novel-store/fs";
 import { createFsReportStore } from "../adapters/report-store/fs";
 import { createFsTraceStore } from "../adapters/trace-store/fs";
@@ -45,8 +47,10 @@ export function buildModel(
   profile: ModelProfile,
   adapters: Partial<Record<ModelProfile["provider"], LlmAdapter<unknown>>>,
   traces?: TraceStore,
+  /** 步驟自己有連線設定時，由呼叫端依連線建出（並快取）adapter */
+  adapterFor?: (profile: ModelProfile) => LlmAdapter<unknown> | undefined,
 ): LlmModel {
-  const adapter = adapters[profile.provider];
+  const adapter = adapterFor?.(profile) ?? adapters[profile.provider];
   if (!adapter) throw new Error(`沒有註冊 ${profile.provider} 的 adapter`);
   const bound = bindModel(adapter, profile);
   const middlewares = [
@@ -83,17 +87,51 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
             ...(options.fetch && { fetch: options.fetch }),
           }) as LlmAdapter<unknown>,
         }
-      : {
-          polystrata: createPolyStrataAdapter({
-            ...(env.POLYSTRATA_BASE_URL && { baseUrl: env.POLYSTRATA_BASE_URL }),
-            ...(env.POLYSTRATA_API_KEY && { apiKey: env.POLYSTRATA_API_KEY }),
-            ...(options.fetch && { fetch: options.fetch }),
-          }) as LlmAdapter<unknown>,
-        };
+      : provider === "vllm"
+        ? {
+            vllm: createVllmAdapter({
+              thinkingKwarg: env.VLLM_THINKING_KWARG,
+              stream: env.VLLM_STREAM,
+              ...(env.VLLM_BASE_URL && { baseUrl: env.VLLM_BASE_URL }),
+              ...(env.VLLM_API_KEY && { apiKey: env.VLLM_API_KEY }),
+              ...(options.fetch && { fetch: options.fetch }),
+            }) as LlmAdapter<unknown>,
+          }
+        : {
+            polystrata: createPolyStrataAdapter({
+              ...(env.POLYSTRATA_BASE_URL && { baseUrl: env.POLYSTRATA_BASE_URL }),
+              ...(env.POLYSTRATA_API_KEY && { apiKey: env.POLYSTRATA_API_KEY }),
+              ...(options.fetch && { fetch: options.fetch }),
+            }) as LlmAdapter<unknown>,
+          };
 
+  // 步驟可以有自己的 vllm 連線（baseUrl / apiKey / thinkingKwarg）；相同連線共用同一個 adapter
+  const vllmCache = new Map<string, LlmAdapter<unknown>>();
+  const adapterFor = (profile: ModelProfile): LlmAdapter<unknown> | undefined => {
+    if (profile.provider !== "vllm" || !profile.connection) return undefined;
+    const baseUrl = profile.connection.baseUrl ?? env.VLLM_BASE_URL;
+    const apiKey = profile.connection.apiKey ?? env.VLLM_API_KEY;
+    const thinkingKwarg = profile.connection.thinkingKwarg ?? env.VLLM_THINKING_KWARG;
+    const stream = profile.connection.stream ?? env.VLLM_STREAM;
+    const key = JSON.stringify([baseUrl, apiKey, thinkingKwarg, stream]);
+    let adapter = vllmCache.get(key);
+    if (!adapter) {
+      adapter = createVllmAdapter({
+        thinkingKwarg,
+        stream,
+        ...(baseUrl && { baseUrl }),
+        ...(apiKey && { apiKey }),
+        ...(options.fetch && { fetch: options.fetch }),
+      }) as LlmAdapter<unknown>;
+      vllmCache.set(key, adapter);
+    }
+    return adapter;
+  };
+
+  const modelByProvider = { openrouter: env.OPENROUTER_MODEL, polystrata: env.POLYSTRATA_MODEL, vllm: env.VLLM_MODEL };
   const defaults = buildProfiles({
     provider,
-    model: (provider === "openrouter" ? env.OPENROUTER_MODEL : env.POLYSTRATA_MODEL) as string,
+    model: modelByProvider[provider] as string,
     maxTokens: env.EXTRACT_MAX_TOKENS,
   });
   const overrides = env.PROFILES_FILE ? await readOverrides(env.PROFILES_FILE) : {};
@@ -106,7 +144,7 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
   const stepDeps = async (step: FlowStep): Promise<StepDeps> => {
     const profile = findProfile(profiles, FLOW_PROFILES[step]);
     return {
-      model: buildModel(profile, adapters, traces),
+      model: buildModel(profile, adapters, traces, adapterFor),
       systemPrompt: await loadPrompt(promptsDir, FLOW_PROFILES[step], profile.promptVariant),
     };
   };
@@ -116,13 +154,15 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     extractTerms: await stepDeps("extract-terms"),
     classify: await stepDeps("classify"),
     merge: await stepDeps("merge"),
-    gender: await stepDeps("gender"),
     translateNames: await stepDeps("translate-names"),
     translateTerms: await stepDeps("translate-terms"),
     pov: await stepDeps("pov"),
     translateText: await stepDeps("translate-text"),
     check: await stepDeps("check"),
     revise: await stepDeps("revise"),
+    record: await stepDeps("record"),
+    decide: await stepDeps("decide"),
+    judge: await stepDeps("judge"),
     translateTitle: await stepDeps("translate-title"),
   };
 
@@ -131,6 +171,7 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     glossaries: createFsGlossaryStore(novelsDir),
     analyses: createFsAnalysisStore(novelsDir),
     reports: createFsReportStore(novelsDir),
+    checkpoints: createFsBatchCheckpointStore(novelsDir),
     traces,
     steps,
     ...(env.WORD_MEMORY_URL && {

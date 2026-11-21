@@ -37,12 +37,15 @@ export interface SelectedParagraph extends RelatedParagraph {
 }
 
 /** 和標題相關的內文：包含整句標題的段落優先，其次 BM25；都沒有就是空的。 */
-export function selectParagraphs(input: Pick<TranslateTitleInput, "titles" | "paragraphs">): SelectedParagraph[] {
+export function selectParagraphs(
+  input: Pick<TranslateTitleInput, "titles" | "paragraphs">,
+  limit: number = MAX_RELATED,
+): SelectedParagraph[] {
   const query = input.titles.map((t) => t.text).join(" ");
   return relatedParagraphs(
     query,
     input.paragraphs.map((p) => p.source),
-    MAX_RELATED,
+    limit,
   ).map((r) => ({ ...r, index: (input.paragraphs[r.position] as BilingualLine).index }));
 }
 
@@ -108,6 +111,111 @@ export async function translateTitles(
     try {
       const lines = verifyLines(answer.titles, args.titles.map((t) => t.index));
       return { lines, selected, retries, usage };
+    } catch (error) {
+      if (!(error instanceof MisalignedOutputError) || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
+      retries++;
+    }
+  }
+}
+
+// ---------- 多章模式：連續幾章的標題一次翻（文檔 05 §8） ----------
+
+/** 多章模式每章最多附幾段相關內文。 */
+export const MAX_BATCH_RELATED = 3;
+
+export interface TitleBatchChapter {
+  chapterId: string;
+  /** 這章的標題（原文，index 是段落編號） */
+  titles: readonly { index: number; text: string }[];
+  /** 這章已翻譯的正文段落 */
+  paragraphs: readonly BilingualLine[];
+}
+
+export interface TitleBatchResult {
+  /** 每章的標題譯文（index 是段落編號） */
+  chapters: { chapterId: string; lines: TranslatedLine[]; selected: SelectedParagraph[] }[];
+  retries: number;
+  usage: Usage;
+}
+
+/** 給每個標題一個這批裡的編號（從 1 起），模型用這個編號回答。 */
+function numberTitles(chapters: readonly TitleBatchChapter[]) {
+  let n = 0;
+  return chapters.map((c) => ({ chapter: c, numbered: c.titles.map((t) => ({ n: ++n, ...t })) }));
+}
+
+export function buildTitleBatchMessage(
+  glossary: Glossary,
+  previousTitles: readonly BilingualLine[],
+  chapters: readonly TitleBatchChapter[],
+  selected: readonly SelectedParagraph[][],
+): string {
+  const numbered = numberTitles(chapters);
+  const sections: string[] = [
+    "【說明】\n這次一起翻連續幾章的標題。標題前面的方括號是這批的編號，回答時 index 用這個編號。同一系列的標題（例如只差編號 (1)、(2)）格式和用字要一致。",
+  ];
+  if (previousTitles.length > 0) {
+    sections.push(`【前一章的標題】\n${previousTitles.map((t) => `原文：${t.source}\n譯文：${t.translation}`).join("\n\n")}`);
+  }
+  const text = chapters
+    .flatMap((c, i) => [...c.titles.map((t) => t.text), ...(selected[i] ?? []).map((s) => (c.paragraphs[s.position] as BilingualLine).source)])
+    .join("\n");
+  const glossaryText = glossarySection(glossary, text);
+  if (glossaryText) sections.push(glossaryText);
+
+  for (const [i, { chapter, numbered: titles }] of numbered.entries()) {
+    const parts = [`【第 ${chapter.chapterId} 章】`];
+    const related = (selected[i] ?? []).map((s) => {
+      const p = chapter.paragraphs[s.position] as BilingualLine;
+      const mark = s.containsQuery ? "（這段內文出現和標題相同的句子，標題的譯法要和這裡一致）\n" : "";
+      return `${mark}原文：${p.source}\n譯文：${p.translation}`;
+    });
+    if (related.length > 0) parts.push(`相關內文（已翻譯）：\n${related.join("\n\n")}`);
+    parts.push(`要翻譯的標題：\n${titles.map((t) => `[${t.n}] ${t.text}`).join("\n")}`);
+    sections.push(parts.join("\n"));
+  }
+  return sections.join("\n\n");
+}
+
+/** 連續幾章的標題一次翻；這批沒有任何標題時不呼叫 AI，回傳 undefined。 */
+export async function translateTitleBatch(
+  deps: StepDeps,
+  args: { glossary: Glossary; previousTitles: readonly BilingualLine[]; chapters: readonly TitleBatchChapter[] } & CallOptions,
+): Promise<TitleBatchResult | undefined> {
+  const numbered = numberTitles(args.chapters);
+  const all = numbered.flatMap((c) => c.numbered);
+  if (all.length === 0) return undefined;
+  const selected = args.chapters.map((c) => selectParagraphs(c, MAX_BATCH_RELATED));
+  const message = buildTitleBatchMessage(args.glossary, args.previousTitles, args.chapters, selected);
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  let retries = 0;
+
+  for (let attempt = 1; ; attempt++) {
+    const result = await deps.model.generate({
+      system: deps.systemPrompt,
+      messages: [{ role: "user", content: message }],
+      output: { type: "json", schema: translateTitleSchema },
+      ...(args.signal && { signal: args.signal }),
+      meta: callMeta("translate-title", args),
+    });
+    usage.inputTokens += result.usage.inputTokens;
+    usage.outputTokens += result.usage.outputTokens;
+    if (result.usage.cachedInputTokens !== undefined) {
+      usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + result.usage.cachedInputTokens;
+    }
+    const answer = translateTitleSchema.parse(result.object);
+    try {
+      const lines = verifyLines(answer.titles, all.map((t) => t.n));
+      const byN = new Map(lines.map((l) => [l.index, l.text]));
+      return {
+        chapters: numbered.map(({ chapter, numbered: titles }, i) => ({
+          chapterId: chapter.chapterId,
+          lines: titles.map((t) => ({ index: t.index, text: byN.get(t.n) as string })),
+          selected: selected[i] ?? [],
+        })),
+        retries,
+        usage,
+      };
     } catch (error) {
       if (!(error instanceof MisalignedOutputError) || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
       retries++;

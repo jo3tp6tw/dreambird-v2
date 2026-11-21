@@ -19,11 +19,17 @@ export const STAGES = [
 ] as const;
 export type Stage = (typeof STAGES)[number];
 
+/** 提取術語時模型指出的出處：第幾章的第幾個項目（item 索引）。 */
+const refSchema = z.object({ chapter: z.string().min(1), line: z.number().int().min(0) }).strict();
+export type Ref = z.infer<typeof refSchema>;
+
 const termSchema = z
   .object({
     source: z.string().min(1),
     translation: z.string().min(1).optional(),
     firstChapter: z.string().min(1),
+    /** 提取這個詞時引用的出處（可能有好幾處）；舊檔案沒有這個欄位。批量翻譯優先拿它們當參考段落。 */
+    refs: z.array(refSchema).optional(),
   })
   .strict();
 
@@ -46,8 +52,8 @@ const characterSchema = z
       )
       .default([]),
     /**
-     * 票數男女都有時，由一次額外的判斷決定性別（例如角色中途變性、或合併時把別人併進來）。
-     * votes 是判斷當時的票數；票數變了就要重新判斷。
+     * 舊版留下的欄位：以前合併時兩邊性別衝突，會多判斷一次並記在這裡。
+     * 現在性別一律取票多的一邊，這裡只保留說明（note）給譯者看，不再影響性別。
      */
     genderJudgment: z
       .object({
@@ -99,8 +105,16 @@ export function emptyGlossary(): Glossary {
   return { version: 2, terms: [], characters: [], chapters: {} };
 }
 
+/**
+ * 讀入詞表。以前的規則是「男女票都有就是不明」，舊檔裡這種角色在讀入時改成取票多的一邊；
+ * 已經是男或女的不動（可能是人手動改的）。
+ */
 export function parseGlossary(json: unknown): Glossary {
-  return glossarySchema.parse(json);
+  const glossary = glossarySchema.parse(json);
+  for (const character of glossary.characters) {
+    if (character.gender === "unknown") character.gender = computeGender(character.genderVotes);
+  }
+  return glossary;
 }
 
 function clone(glossary: Glossary): Glossary {
@@ -126,31 +140,20 @@ export function findCharacterBySource(glossary: Glossary, source: string): Chara
 
 // ---------- 性別 ----------
 
+/**
+ * 取票多的一邊；沒票或平手是不明。
+ * 男女票都有通常是性轉換（TS）之類的角色：票多的一邊就是故事大部分時候（通常也是現在）的性別。
+ * 角色的性別也套用到它所有的叫法（包括稱號、暱稱），翻譯時第三人稱才不會寫錯。
+ */
 export function computeGender(votes: { male: number; female: number }): Gender {
-  if (votes.male > 0 && votes.female === 0) return "male";
-  if (votes.female > 0 && votes.male === 0) return "female";
+  if (votes.male > votes.female) return "male";
+  if (votes.female > votes.male) return "female";
   return "unknown";
 }
 
-/** 票數男女都有，代表證據互相衝突 */
-export function hasGenderConflict(character: Pick<Character, "genderVotes">): boolean {
-  return character.genderVotes.male > 0 && character.genderVotes.female > 0;
-}
-
-/** 角色的性別：票數一致就照票數；衝突時用額外判斷的結果（還沒判斷就是不明）。 */
-export function resolveGender(character: Pick<Character, "genderVotes" | "genderJudgment">): Gender {
-  if (hasGenderConflict(character) && character.genderJudgment) return character.genderJudgment.gender;
+/** 角色的性別（由票數決定）。 */
+export function resolveGender(character: Pick<Character, "genderVotes">): Gender {
   return computeGender(character.genderVotes);
-}
-
-/** 記下性別判斷的結果 */
-export function applyGenderJudgment(glossary: Glossary, id: string, judgment: { gender: Gender; note: string }): Glossary {
-  const next = clone(glossary);
-  const character = findCharacter(next, id);
-  if (!character) return glossary;
-  character.genderJudgment = { ...judgment, votes: { ...character.genderVotes } };
-  character.gender = resolveGender(character);
-  return next;
 }
 
 // ---------- 流程一、二：加入提取的詞 ----------
@@ -158,6 +161,8 @@ export function applyGenderJudgment(glossary: Glossary, id: string, judgment: { 
 export interface Extraction {
   terms: string[];
   characters: string[];
+  /** 術語 → 提取時引用的出處（那一章的 item 索引）；沒有引用的術語不在裡面。 */
+  termLines?: Record<string, number>;
 }
 
 export interface AddedWords {
@@ -170,7 +175,12 @@ function nextCharacterId(glossary: Glossary): string {
   return `p${max + 1}`;
 }
 
-/** 已經存在的詞（任何一種）忽略；新的人名各自成為一個角色，性別不明。 */
+function addRef(term: Term, ref: Ref): void {
+  const refs = (term.refs ??= []);
+  if (!refs.some((r) => r.chapter === ref.chapter && r.line === ref.line)) refs.push(ref);
+}
+
+/** 已經存在的詞（任何一種）不重複加入；新的人名各自成為一個角色，性別不明。 */
 export function addExtraction(
   glossary: Glossary,
   extraction: Extraction,
@@ -192,8 +202,17 @@ export function addExtraction(
     added.characters.push(source);
   }
   for (const source of extraction.terms) {
+    const line = extraction.termLines?.[source];
+    const existing = next.terms.find((t) => t.source === source);
+    if (existing) {
+      // 已經有的術語不重複加入，但出處照樣累積（同一個詞在別的大塊也被提取到時，多一處參考）
+      if (line !== undefined) addRef(existing, { chapter: chapterId, line });
+      continue;
+    }
     if (hasSource(next, source)) continue;
-    next.terms.push({ source, firstChapter: chapterId });
+    const term: Term = { source, firstChapter: chapterId };
+    if (line !== undefined) addRef(term, { chapter: chapterId, line });
+    next.terms.push(term);
     added.terms.push(source);
   }
   return { glossary: next, added };
@@ -330,11 +349,18 @@ export interface Word {
   kind: "term" | "person";
   characterId?: string;
   translation?: string;
+  /** 術語提取時引用的出處（只有術語有）。 */
+  refs?: Ref[];
 }
 
 export function allWords(glossary: Glossary): Word[] {
   return [
-    ...glossary.terms.map((t) => ({ source: t.source, kind: "term" as const, ...(t.translation && { translation: t.translation }) })),
+    ...glossary.terms.map((t) => ({
+      source: t.source,
+      kind: "term" as const,
+      ...(t.translation && { translation: t.translation }),
+      ...(t.refs && t.refs.length > 0 && { refs: t.refs }),
+    })),
     ...glossary.characters.flatMap((c) =>
       c.forms.map((f) => ({
         source: f.source,
@@ -379,6 +405,23 @@ export function setTranslation(
     }
   }
   return { glossary, applied: false };
+}
+
+/**
+ * 翻譯人名時發現「其實不是人名」的詞：從角色的叫法裡拿掉，改成術語（不帶譯名，之後由術語階段翻）。
+ * 只動還沒有譯名的叫法；那個角色沒有叫法了就整個刪掉。同名術語已經存在就只拿掉叫法。
+ */
+export function demoteToTerm(glossary: Glossary, source: string): { glossary: Glossary; applied: boolean } {
+  const next = clone(glossary);
+  const character = next.characters.find((c) => c.forms.some((f) => f.source === source));
+  const form = character?.forms.find((f) => f.source === source);
+  if (!character || !form || form.translation !== undefined) return { glossary, applied: false };
+  character.forms = character.forms.filter((f) => f.source !== source);
+  if (character.forms.length === 0) next.characters = next.characters.filter((c) => c.id !== character.id);
+  if (!next.terms.some((t) => t.source === source)) {
+    next.terms.push({ source, firstChapter: form.firstChapter, ...(form.refs && { refs: form.refs }) });
+  }
+  return { glossary: next, applied: true };
 }
 
 // ---------- 進度 ----------

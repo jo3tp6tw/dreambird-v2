@@ -66,12 +66,13 @@ class LookupTest(unittest.TestCase):
         self.assertNotIn("c2#0", self.words("레벨 디자인", (1, 0))["레벨"])
         self.assertEqual(self.words("레벨 디자인", (0, 0)), {})  # 前面什麼都沒有
 
-    def test_excluded_words_are_removed_on_both_sides(self):
+    def test_excluded_words_are_removed_only_from_the_query(self):
         # 查詢段落：跟詞表詞位置重疊的名詞不查
         self.assertNotIn("레벨", self.words("레벨 디자인", (2, 0), exclude=["레벨"]))
-        # 「레벨 디자인」是詞表詞：它裡面的「레벨」不算出現過，只剩單獨出現的那一段
+        # 前文段落不扣：「레벨 디자인」是詞表詞，前文裡它裡面的「레벨」仍然算出現過，可以當參考段
         found = self.words("레벨 경험치", (2, 0), exclude=["레벨 디자인"])
-        self.assertEqual(found["레벨"], ["c1#1"])
+        self.assertIn("c1#0", found["레벨"])
+        self.assertIn("c1#1", found["레벨"])
 
     def test_same_key_is_replaced(self):
         self.novel.remember([paragraph("c1#2", (0, 2), "레벨 경험치 하락")])

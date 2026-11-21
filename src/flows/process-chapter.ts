@@ -10,7 +10,6 @@ import {
   type Stage,
   addExtraction,
   addGenderVote,
-  applyGenderJudgment,
   candidateGroups,
   completedStages,
   findCharacter,
@@ -19,6 +18,7 @@ import {
   isStageDone,
   markStage,
   mergeCharacters,
+  demoteToTerm,
   resetStages,
   setTranslation,
   stagesAfter,
@@ -27,7 +27,6 @@ import {
 import { locateChapter } from "../core/novel";
 import type { AnyStage } from "../core/stages";
 import { type PassageSource, collectPassages } from "../core/passages";
-import { itemsText } from "../core/text";
 import type { GlossaryStore } from "../ports/glossary-store";
 import type { Usage } from "../ports/llm";
 import { type NovelStore, NovelStoreError } from "../ports/novel-store";
@@ -35,7 +34,6 @@ import type { ReportStore } from "../ports/report-store";
 import { classifyGroup } from "../steps/classify-characters";
 import { type Dropped, extractNames } from "../steps/extract-names";
 import { extractTerms } from "../steps/extract-terms";
-import { type JudgeGenderResult, hasGenderConflictAmong, judgeGender } from "../steps/judge-gender";
 import { judgeChunk } from "../steps/merge-characters";
 import type { StepDeps } from "../steps/step";
 import { type WordKind, translateChunk } from "../steps/translate-words";
@@ -48,7 +46,6 @@ export interface PipelineDeps {
   glossaries: GlossaryStore;
   /** 有的話，每個階段完成時把報告存下來，可以事後單獨查看 */
   reports?: ReportStore;
-  /** gender：性別證據衝突時的額外判斷；沒有提供就不判斷（維持「不明」） */
   steps: {
     extractNames: StepDeps;
     extractTerms: StepDeps;
@@ -56,7 +53,6 @@ export interface PipelineDeps {
     merge: StepDeps;
     translateNames: StepDeps;
     translateTerms: StepDeps;
-    gender?: StepDeps;
   };
   /** 大小塊的字元數上限；未指定用預設值（文檔 02） */
   limits?: Partial<ChunkLimits>;
@@ -76,7 +72,8 @@ export type PipelineErrorKind =
   | "stage-order" // 這個階段之前的階段還沒完成
   | "later-stages-done" // 要重跑的階段之後的階段已經完成（要先重設）
   | "later-chapters-processed" // 之後的章節已經開始處理，不能再動這一章
-  | "glossary-not-done"; // 這一章的詞表流程（一到四）還沒完成，不能翻譯
+  | "glossary-not-done" // 這一章的詞表流程（一到四）還沒完成，不能翻譯
+  | "batch-range"; // 多章詞表流程：範圍不合法，或範圍內各章的進度不一致
 
 export class PipelineError extends Error {
   constructor(
@@ -108,12 +105,11 @@ export interface ExtractReport {
   chunks: { chunk: number; range: { from: number; to: number }; skipped: boolean; added: AddedWords; dropped: Dropped[] }[];
 }
 
-/** 一次合併的結果。合併的當下兩邊性別一男一女時，genderCheck 是額外判斷的結果。 */
+/** 一次合併的結果。 */
 export interface MergeEntry {
   ids: string[];
   merged?: string;
   refused?: MergeRefusal;
-  genderCheck?: { same: string; gender: string; note: string };
 }
 
 export interface ClassifyReport {
@@ -139,6 +135,8 @@ export interface TranslateReport {
     skipped: boolean;
     translated: { source: string; translation: string }[];
     rejected: { source: string; reason: string }[];
+    /** 翻人名時判斷「其實不是人名」、退回術語的詞 */
+    demoted?: string[];
   }[];
   /** 這章新出現的詞裡，仍然沒有譯名的（會在之後出現時再有機會被翻譯） */
   untranslated: string[];
@@ -158,9 +156,9 @@ export interface ChapterReport {
   usage: Usage;
 }
 
-// ---------- 內部 ----------
+// ---------- 內部（多章詞表流程 batch-glossary.ts 共用，寫回詞表的方式兩邊完全相同） ----------
 
-interface Context {
+export interface Context {
   deps: PipelineDeps;
   novelId: string;
   chapterId: string;
@@ -177,7 +175,7 @@ interface Context {
 }
 
 /** 呼叫模型時帶的選項：取消訊號、追蹤代碼，以及記錄用的情境（哪一章、哪個階段、第幾個單位）。 */
-function callFor(ctx: Context, stage: Stage, index: number, total: number) {
+export function callFor(ctx: Context, stage: Stage, index: number, total: number) {
   return {
     ...ctx.call,
     context: {
@@ -191,13 +189,13 @@ function callFor(ctx: Context, stage: Stage, index: number, total: number) {
   };
 }
 
-function addUsage(total: Usage, u: Usage): void {
+export function addUsage(total: Usage, u: Usage): void {
   total.inputTokens += u.inputTokens;
   total.outputTokens += u.outputTokens;
   if (u.cachedInputTokens !== undefined) total.cachedInputTokens = (total.cachedInputTokens ?? 0) + u.cachedInputTokens;
 }
 
-async function guard<T>(stage: Stage, unit: { index: number; total: number } | undefined, work: () => Promise<T>): Promise<T> {
+export async function guard<T>(stage: Stage, unit: { index: number; total: number } | undefined, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -206,7 +204,7 @@ async function guard<T>(stage: Stage, unit: { index: number; total: number } | u
 }
 
 /** 合併後，被併掉的角色 id 要能對應到留下來的那個。 */
-class Redirect {
+export class Redirect {
   private map = new Map<string, string>();
   resolve(id: string): string {
     let current = id;
@@ -222,88 +220,109 @@ class Redirect {
 }
 
 /**
- * 合併一組角色。合併的當下，如果要併的各邊性別一邊是男、一邊是女，就拿這次合併的原文依據多問一次：
- * - 是同一個人：照常合併，合併後的性別用判斷的結果（附一句說明給譯者）；
- * - 不是同一個人：不合併；
- * - 看不出來：照常合併（依據原本就通過檢查了），性別維持票數算出來的結果。
- * 沒有提供 gender 步驟、或沒有依據時不判斷。
+ * 合併一組角色。性別不用來判斷是不是同一個人（性轉換的角色兩邊性別本來就不同）：
+ * 合併後票數加總，性別取票多的一邊。
  */
-async function applyMerge(
-  ctx: Context,
-  redirect: Redirect,
-  ids: readonly string[],
-  evidence: string | undefined,
-  stage: "classify" | "merge",
-  unit: { index: number; total: number },
-): Promise<MergeEntry> {
+function applyMerge(ctx: Context, redirect: Redirect, ids: readonly string[]): MergeEntry {
   const resolved = [...new Set(ids.map((id) => redirect.resolve(id)))];
-
-  const genderStep = ctx.deps.steps.gender;
-  const sides = resolved.map((id) => findCharacter(ctx.state.glossary, id)).filter((c) => c !== undefined);
-  let check: JudgeGenderResult | undefined;
-  if (genderStep && evidence && sides.length === resolved.length && hasGenderConflictAmong(sides)) {
-    check = await guard(stage, unit, () =>
-      judgeGender(genderStep, { sides, evidence, ...callFor(ctx, stage, unit.index, unit.total) }),
-    );
-    addUsage(ctx.usage, check.usage);
-  }
-  const genderCheck = check && { same: check.same, gender: check.gender, note: check.note };
-  if (check?.same === "no") return { ids: resolved, refused: "different-person", ...(genderCheck && { genderCheck }) };
-
   const result = mergeCharacters(ctx.state.glossary, resolved);
   if (result.merged) {
     ctx.state.glossary = result.glossary;
     redirect.merge(resolved, result.merged);
-    if (check?.same === "yes") {
-      ctx.state.glossary = applyGenderJudgment(ctx.state.glossary, result.merged, { gender: check.gender, note: check.note });
-    }
-    return { ids: resolved, merged: result.merged, ...(genderCheck && { genderCheck }) };
+    return { ids: resolved, merged: result.merged };
   }
   return { ids: resolved, ...(result.refused && { refused: result.refused }) };
 }
 
-function smallChunks(plan: ChunkPlan): ChapterItem[][] {
+export function smallChunks(plan: ChunkPlan): ChapterItem[][] {
   return plan.big.flatMap((big) => big.small.map((chunk) => chunk.map((entry) => entry.item)));
 }
 
 // ---------- 流程一、二：提取（大塊；先人名、後術語） ----------
 
-async function runExtract(ctx: Context, kind: "names" | "terms"): Promise<ExtractReport> {
-  const { deps, plan } = ctx;
-  const stage = kind === "names" ? "extract-names" : "extract-terms";
-  const report: ExtractReport = { chunks: [] };
+export type ExtractKind = "names" | "terms";
 
-  for (const [index, big] of plan.big.entries()) {
-    const first = big.items[0];
-    const last = big.items[big.items.length - 1];
-    const range = { from: first?.index ?? 0, to: last?.index ?? 0 };
-    const args = {
-      glossary: ctx.state.glossary,
-      items: big.items.map((e) => e.item),
-      ...callFor(ctx, stage, index, plan.big.length),
-    };
-    const result = await guard(stage, { index, total: plan.big.length }, async () => {
-      if (kind === "names") {
-        const names = await extractNames(deps.steps.extractNames, args);
-        return names && { extraction: { characters: names.characters, terms: [] }, dropped: names.dropped, usage: names.usage };
-      }
-      const terms = await extractTerms(deps.steps.extractTerms, args);
-      return terms && { extraction: { characters: [], terms: terms.terms }, dropped: terms.dropped, usage: terms.usage };
-    });
-    if (!result) {
-      report.chunks.push({ chunk: index, range, skipped: true, added: { terms: [], characters: [] }, dropped: [] });
-      continue;
+/** 一個大塊的提取結果（模型回傳、出處檢查後）；undefined 表示這個大塊不用呼叫。 */
+export type ExtractCallResult =
+  | {
+      extraction: { characters: string[]; terms: string[]; termLines?: Record<string, number> };
+      dropped: Dropped[];
+      usage: Usage;
     }
-    const merged = addExtraction(ctx.state.glossary, result.extraction, ctx.chapterId);
-    ctx.state.glossary = merged.glossary;
-    await ctx.persist();
-    addUsage(ctx.usage, result.usage);
-    report.chunks.push({ chunk: index, range, skipped: false, added: merged.added, dropped: result.dropped });
+  | undefined;
+
+export const extractStage = (kind: ExtractKind): Stage => (kind === "names" ? "extract-names" : "extract-terms");
+
+/** 呼叫模型提取一個大塊。glossary 是給模型的「已收錄」提示；結果還沒寫進詞表。 */
+export async function callExtract(
+  ctx: Context,
+  kind: ExtractKind,
+  glossary: Glossary,
+  index: number,
+): Promise<ExtractCallResult> {
+  const { deps, plan } = ctx;
+  const stage = extractStage(kind);
+  const big = plan.big[index];
+  if (!big) throw new Error(`沒有第 ${index} 個大塊`);
+  const args = { glossary, items: big.items.map((e) => e.item), ...callFor(ctx, stage, index, plan.big.length) };
+  return guard(stage, { index, total: plan.big.length }, async () => {
+    if (kind === "names") {
+      const names = await extractNames(deps.steps.extractNames, args);
+      return names && { extraction: { characters: names.characters, terms: [] }, dropped: names.dropped, usage: names.usage };
+    }
+    const terms = await extractTerms(deps.steps.extractTerms, { ...args, indexes: big.items.map((e) => e.index) });
+    return (
+      terms && {
+        extraction: { characters: [], terms: terms.terms, termLines: terms.lines },
+        dropped: terms.dropped,
+        usage: terms.usage,
+      }
+    );
+  });
+}
+
+/** 把一個大塊的提取結果寫進詞表（已有的寫法略過），回傳報告的一列。 */
+export function applyExtract(ctx: Context, index: number, result: ExtractCallResult): ExtractReport["chunks"][number] {
+  const big = ctx.plan.big[index];
+  const range = { from: big?.items[0]?.index ?? 0, to: big?.items[big.items.length - 1]?.index ?? 0 };
+  if (!result) return { chunk: index, range, skipped: true, added: { terms: [], characters: [] }, dropped: [] };
+  const merged = addExtraction(ctx.state.glossary, result.extraction, ctx.chapterId);
+  ctx.state.glossary = merged.glossary;
+  return { chunk: index, range, skipped: false, added: merged.added, dropped: result.dropped };
+}
+
+async function runExtract(ctx: Context, kind: ExtractKind): Promise<ExtractReport> {
+  const report: ExtractReport = { chunks: [] };
+  for (const index of ctx.plan.big.keys()) {
+    const result = await callExtract(ctx, kind, ctx.state.glossary, index);
+    report.chunks.push(applyExtract(ctx, index, result));
+    if (result) {
+      await ctx.persist();
+      addUsage(ctx.usage, result.usage);
+    }
   }
   return report;
 }
 
 // ---------- 流程二：分類（模糊配對的候選組 + 出現位置的參考文本） ----------
+
+export type ClassifyCallResult = Awaited<ReturnType<typeof classifyGroup>>;
+
+/** 一個候選組要給模型的內容；沒有參考文本時不呼叫模型。 */
+export function classifyInput(glossary: Glossary, chapters: PassageSource[], ids: readonly string[]) {
+  const characters = ids.map((id) => findCharacter(glossary, id)).filter((c) => c !== undefined);
+  const passages = collectPassages(
+    chapters,
+    characters.map((c) => ({ id: c.id, forms: c.forms.map((f) => f.source) })),
+  );
+  return { characters, passages };
+}
+
+/** 把一個候選組的判斷寫進詞表（逐筆合併），結果記進 report。 */
+export function applyClassify(ctx: Context, redirect: Redirect, report: ClassifyReport, result: ClassifyCallResult): void {
+  report.rejected.push(...result.rejected.map((r) => ({ ids: r.ids, reason: r.reason })));
+  for (const accepted of result.groups) report.merges.push(applyMerge(ctx, redirect, accepted));
+}
 
 async function runClassify(ctx: Context): Promise<ClassifyReport> {
   const { deps } = ctx;
@@ -319,67 +338,66 @@ async function runClassify(ctx: Context): Promise<ClassifyReport> {
   const redirect = new Redirect();
 
   for (const [index, ids] of groups.entries()) {
-    const characters = ids.map((id) => findCharacter(ctx.state.glossary, id)).filter((c) => c !== undefined);
-    const passages = collectPassages(
-      chapters,
-      characters.map((c) => ({ id: c.id, forms: c.forms.map((f) => f.source) })),
-    );
+    const { characters, passages } = classifyInput(ctx.state.glossary, chapters, ids);
     if (passages.length === 0) continue;
 
     const result = await guard("classify", { index, total: groups.length }, () =>
       classifyGroup(deps.steps.classify, { characters, passages, ...callFor(ctx, "classify", index, groups.length) }),
     );
     addUsage(ctx.usage, result.usage);
-    report.rejected.push(...result.rejected.map((r) => ({ ids: r.ids, reason: r.reason })));
-    const passageText = passages.map((p) => p.text).join("\n\n");
-    for (const accepted of result.groups) {
-      report.merges.push(
-        await applyMerge(ctx, redirect, accepted, passageText, "classify", { index, total: groups.length }),
-      );
-    }
+    applyClassify(ctx, redirect, report, result);
   }
   return report;
 }
 
 // ---------- 流程三：合併與定性別（小塊的前後文） ----------
 
+export type MergeCallResult = Awaited<ReturnType<typeof judgeChunk>>;
+
+/** 呼叫模型判斷一個小塊。glossary 是給模型看的角色資料；結果還沒寫進詞表。 */
+export function callMerge(ctx: Context, glossary: Glossary, items: ChapterItem[], index: number, total: number) {
+  return guard("merge", { index, total }, () =>
+    judgeChunk(ctx.deps.steps.merge, { glossary, items, ...callFor(ctx, "merge", index, total) }),
+  );
+}
+
+/** 把一個小塊的判斷寫進詞表（合併、性別票），回傳報告的一列。 */
+export function applyMergeChunk(
+  ctx: Context,
+  redirect: Redirect,
+  index: number,
+  result: MergeCallResult,
+): MergeReport["chunks"][number] {
+  if (!result) return { chunk: index, skipped: true, merges: [], genders: [], rejected: [] };
+
+  const merges = result.groups.map((ids) => applyMerge(ctx, redirect, ids));
+  const genders: { id: string; gender: "male" | "female" }[] = [];
+  for (const vote of result.genders) {
+    const id = redirect.resolve(vote.id);
+    ctx.state.glossary = addGenderVote(ctx.state.glossary, id, vote.gender, {
+      chapter: ctx.chapterId,
+      quote: `chunk:${index}`,
+    });
+    genders.push({ id, gender: vote.gender });
+  }
+  return {
+    chunk: index,
+    skipped: false,
+    merges,
+    genders,
+    rejected: result.rejected.map((r) => ({ kind: r.kind, ids: r.ids, reason: r.reason })),
+  };
+}
+
 async function runMerge(ctx: Context): Promise<MergeReport> {
-  const { deps } = ctx;
   const chunks = smallChunks(ctx.plan);
   const redirect = new Redirect();
   const report: MergeReport = { chunks: [] };
 
   for (const [index, items] of chunks.entries()) {
-    const result = await guard("merge", { index, total: chunks.length }, () =>
-      judgeChunk(deps.steps.merge, { glossary: ctx.state.glossary, items, ...callFor(ctx, "merge", index, chunks.length) }),
-    );
-    if (!result) {
-      report.chunks.push({ chunk: index, skipped: true, merges: [], genders: [], rejected: [] });
-      continue;
-    }
-    addUsage(ctx.usage, result.usage);
-
-    const merges: MergeEntry[] = [];
-    const chunkText = itemsText(items);
-    for (const ids of result.groups) {
-      merges.push(await applyMerge(ctx, redirect, ids, chunkText, "merge", { index, total: chunks.length }));
-    }
-    const genders: { id: string; gender: "male" | "female" }[] = [];
-    for (const vote of result.genders) {
-      const id = redirect.resolve(vote.id);
-      ctx.state.glossary = addGenderVote(ctx.state.glossary, id, vote.gender, {
-        chapter: ctx.chapterId,
-        quote: `chunk:${index}`,
-      });
-      genders.push({ id, gender: vote.gender });
-    }
-    report.chunks.push({
-      chunk: index,
-      skipped: false,
-      merges,
-      genders,
-      rejected: result.rejected.map((r) => ({ kind: r.kind, ids: r.ids, reason: r.reason })),
-    });
+    const result = await callMerge(ctx, ctx.state.glossary, items, index, chunks.length);
+    if (result) addUsage(ctx.usage, result.usage);
+    report.chunks.push(applyMergeChunk(ctx, redirect, index, result));
   }
   return report;
 }
@@ -415,8 +433,16 @@ async function runTranslate(ctx: Context, kind: WordKind): Promise<TranslateRepo
         translated.push(t);
       }
     }
+    const demoted: string[] = [];
+    for (const source of result.notNames ?? []) {
+      const moved = demoteToTerm(ctx.state.glossary, source);
+      if (moved.applied) {
+        ctx.state.glossary = moved.glossary;
+        demoted.push(source);
+      }
+    }
     await ctx.persist();
-    report.chunks.push({ chunk: index, skipped: false, translated, rejected: result.rejected });
+    report.chunks.push({ chunk: index, skipped: false, translated, rejected: result.rejected, ...(demoted.length > 0 && { demoted }) });
   }
 
   const g = ctx.state.glossary;
@@ -431,13 +457,13 @@ async function runTranslate(ctx: Context, kind: WordKind): Promise<TranslateRepo
 
 // ---------- 入口 ----------
 
-interface Opened {
+export interface Opened {
   manifest: Awaited<ReturnType<NovelStore["getManifest"]>>;
   position: NonNullable<ReturnType<typeof locateChapter>>;
   glossary: Glossary;
 }
 
-async function openChapter(deps: PipelineDeps, novelId: string, chapterId: string): Promise<Opened> {
+export async function openChapter(deps: PipelineDeps, novelId: string, chapterId: string): Promise<Opened> {
   const manifest = await deps.novels.getManifest(novelId);
   const position = locateChapter(manifest, chapterId);
   if (!position) throw new NovelStoreError(`清單中找不到章節: ${chapterId}`, "not-found");
@@ -445,14 +471,14 @@ async function openChapter(deps: PipelineDeps, novelId: string, chapterId: strin
   return { manifest, position, glossary };
 }
 
-function assertPreviousDone({ position, glossary }: Opened, chapterId: string): void {
+export function assertPreviousDone({ position, glossary }: Opened, chapterId: string): void {
   if (position.previous && !isChapterDone(glossary, position.previous.id)) {
     throw new PipelineError(`前一章（${position.previous.id}）還沒處理完，不能先處理 ${chapterId}`, "previous-not-done");
   }
 }
 
 /** 之後的章節只要有任何階段完成過，就不能再動這一章（之後的章節已經用了這一章的結果）。 */
-function assertNoLaterChapterProgress({ manifest, position, glossary }: Opened, chapterId: string): void {
+export function assertNoLaterChapterProgress({ manifest, position, glossary }: Opened, chapterId: string): void {
   const later = manifest.chapters.slice(position.index + 1).find((ref) => hasProgress(glossary, ref.id));
   if (later) {
     throw new PipelineError(
@@ -462,12 +488,21 @@ function assertNoLaterChapterProgress({ manifest, position, glossary }: Opened, 
   }
 }
 
-async function buildContext(deps: PipelineDeps, args: ProcessArgs, opened: Opened): Promise<Context> {
+/**
+ * shared：多章詞表流程用，讓範圍內各章的 Context 共用同一份詞表狀態與執行代碼。
+ * 沒給的話各自建一份（逐章流程）。
+ */
+export async function buildContext(
+  deps: PipelineDeps,
+  args: ProcessArgs,
+  opened: Opened,
+  shared?: { state: { glossary: Glossary }; runId: string },
+): Promise<Context> {
   const { novelId, chapterId } = args;
   const { manifest, position, glossary } = opened;
   const items = await deps.novels.getSource(novelId, chapterId);
   const plan = planChunks(items, { ...DEFAULT_CHUNK_LIMITS, ...deps.limits });
-  const state = { glossary };
+  const state = shared?.state ?? { glossary };
 
   let chapterCache: PassageSource[] | undefined;
   return {
@@ -481,7 +516,7 @@ async function buildContext(deps: PipelineDeps, args: ProcessArgs, opened: Opene
     usage: { inputTokens: 0, outputTokens: 0 },
     persist: () => deps.glossaries.save(novelId, state.glossary),
     call: { ...(args.signal && { signal: args.signal }), ...(args.traceId && { traceId: args.traceId }) },
-    runId: randomUUID().slice(0, 8),
+    runId: shared?.runId ?? randomUUID().slice(0, 8),
     loadChapters: async () => {
       if (chapterCache) return chapterCache;
       const loaded: PassageSource[] = [];

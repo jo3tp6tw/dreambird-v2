@@ -153,7 +153,7 @@ describe("端到端：整條流程", () => {
     expect(systemOf("extract-terms")).toContain("術語表");
     expect(systemOf("classify-characters")).toContain("候選角色");
     expect(systemOf("merge-characters")).toContain("性別");
-    expect(systemOf("translate-names")).toContain("還沒有譯名的人名");
+    expect(systemOf("translate-names")).toContain("被收進人名表的詞");
     expect(systemOf("translate-terms")).toContain("還沒有譯名的術語");
 
     // 翻譯請求帶有同角色已翻譯的叫法

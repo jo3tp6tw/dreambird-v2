@@ -57,6 +57,9 @@ describe("loadPrompt", () => {
       "translate-text": ["lines", "index"],
       "check-consistency": ["issues", "current", "previous"],
       "revise-text": ["text"],
+      "record-renderings": ["items", "renderings", "sense"],
+      "decide-renderings": ["groups", "ids", "target"],
+      "judge-rendering": ["change", "reason"],
     };
     for (const [step, words] of Object.entries(expected)) {
       const text = await loadPrompt(promptsDir, step);

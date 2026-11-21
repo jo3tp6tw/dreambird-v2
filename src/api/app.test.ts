@@ -356,3 +356,64 @@ describe("GET 詞表", () => {
     expect((await app.request("/novels/nope/glossary")).status).toBe(404);
   });
 });
+
+describe("多章詞表流程（選用）", () => {
+  const batchUrl = "/novels/novel-a/glossary/batch";
+
+  it("一段章節一起跑階段一到四，之後逐章 process 只跑階段五、六", async () => {
+    const { app } = appWith();
+    const res = await app.request(batchUrl, post({ from: "c1", to: "c3", concurrency: 2 }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ran).toEqual(["extract-names", "extract-terms", "classify", "merge"]);
+    expect(body.chapters).toEqual(["c1", "c2", "c3"]);
+
+    const stages = await (await app.request("/novels/novel-a/chapters/c2/stages")).json();
+    expect(stages.stages.filter((s: { completed: boolean }) => s.completed).map((s: { stage: string }) => s.stage)).toEqual([
+      "extract-names",
+      "extract-terms",
+      "classify",
+      "merge",
+    ]);
+
+    const processed = await (await app.request(url("novel-a", "c1"), post())).json();
+    expect(processed.alreadyCompleted).toEqual(["extract-names", "extract-terms", "classify", "merge"]);
+  });
+
+  it("不指定就不會啟用：原本的 process 照常逐章跑", async () => {
+    const { app } = appWith();
+    const res = await app.request(url("novel-a", "c1"), post());
+    expect(res.status).toBe(200);
+    expect((await res.json()).alreadyCompleted).toEqual([]);
+  });
+
+  it("缺少範圍或 concurrency 不合法 → 400；範圍顛倒 → 409 batch_range；前一章沒完成 → 409", async () => {
+    const { app, model } = appWith();
+    expect((await app.request(batchUrl, post({ from: "c1" }))).status).toBe(400);
+    expect((await app.request(batchUrl, post({ from: "c1", to: "c2", concurrency: 0 }))).status).toBe(400);
+    expect((await app.request(batchUrl, post({ from: "c1", to: "c2", through: "pov" }))).status).toBe(400);
+    const reversed = await app.request(batchUrl, post({ from: "c2", to: "c1" }));
+    expect(reversed.status).toBe(409);
+    expect((await reversed.json()).error.code).toBe("batch_range");
+    const early = await app.request(batchUrl, post({ from: "c2", to: "c3" }));
+    expect((await early.json()).error.code).toBe("previous_not_done");
+    expect(model.calls).toHaveLength(0);
+  });
+});
+
+describe("多章翻譯流程（選用）", () => {
+  it("請求不合法 → 400；詞表沒完成 → 409", async () => {
+    const { app, model } = appWith();
+    const url = "/novels/novel-a/translate/batch";
+    expect((await app.request(url, post({ from: "c1" }))).status).toBe(400);
+    const res = await app.request(url, post({ from: "c1", to: "c2" }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.code).toBe("glossary_not_done");
+    // check 只收布林；check: false（不檢查）是合法的請求
+    expect((await app.request(url, post({ from: "c1", to: "c2", check: "no" }))).status).toBe(400);
+    expect((await app.request(url, post({ from: "c1", to: "c2", check: false }))).status).toBe(409);
+    expect((await app.request("/novels/novel-a/chapters/c1/translate", post({ check: 1 }))).status).toBe(400);
+    expect((await app.request("/novels/novel-a/chapters/c1/translate", post({ check: false }))).status).toBe(409);
+    expect(model.calls).toHaveLength(0);
+  });
+});

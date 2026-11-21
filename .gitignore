@@ -6,3 +6,7 @@ data/
 # 前文記憶服務的快取
 sidecar/.cache/
 __pycache__/
+
+# 前文記憶服務的 Python 環境與模型（本機安裝，不進版控）
+sidecar/.venv/
+sidecar/models/

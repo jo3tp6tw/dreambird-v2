@@ -10,7 +10,10 @@ import {
   runTranslationStage,
   translationStatus,
 } from "../flows/translate-chapter";
+import { MAX_BATCH_CONCURRENCY, processGlossaryBatch } from "../flows/batch-glossary";
+import { processTranslationBatch } from "../flows/batch-translation";
 import type { AnalysisStore } from "../ports/analysis-store";
+import type { BatchCheckpointStore } from "../ports/batch-checkpoint-store";
 import {
   type PipelineDeps,
   PipelineError,
@@ -32,6 +35,8 @@ export interface ApiDeps {
   novels: NovelStore;
   glossaries: GlossaryStore;
   reports?: ReportStore;
+  /** 有的話，多章詞表流程中途失敗後重跑時，可以取用已完成的模型呼叫結果 */
+  checkpoints?: BatchCheckpointStore;
   /** 有的話，可以查看每次呼叫模型的送出內容與回應 */
   traces?: TraceStore;
   /** 每章的分析檔（翻譯流程用） */
@@ -55,7 +60,31 @@ const limitsShape = {
   smallMaxChars: z.number().int().positive().optional(),
 };
 const processBodySchema = z.object(limitsShape).strict();
+/** check: false 時翻譯後不檢查用詞（不用前文記憶），直接採用初譯；預設會檢查 */
+const translateBodySchema = z.object({ ...limitsShape, check: z.boolean().optional() }).strict();
 const stageBodySchema = z.object({ ...limitsShape, rerun: z.boolean().optional() }).strict();
+const batchBodySchema = z
+  .object({
+    ...limitsShape,
+    from: z.string().min(1),
+    to: z.string().min(1),
+    concurrency: z.number().int().min(1).max(MAX_BATCH_CONCURRENCY).optional(),
+    /** 最遠跑到哪個階段：merge（一到四，預設）或 translate-terms（一到六） */
+    through: z.enum(["merge", "translate-terms"]).optional(),
+  })
+  .strict();
+
+const translateBatchBodySchema = z
+  .object({
+    ...limitsShape,
+    from: z.string().min(1),
+    to: z.string().min(1),
+    concurrency: z.number().int().min(1).max(MAX_BATCH_CONCURRENCY).optional(),
+    check: z.boolean().optional(),
+    /** 只重新檢查：範圍內已有譯文，拿現有譯文當初譯、不重翻，從第一段開始依序檢查 */
+    recheck: z.boolean().optional(),
+  })
+  .strict();
 
 const PIPELINE_CODES: Record<PipelineErrorKind, string> = {
   "previous-not-done": "previous_not_done",
@@ -64,6 +93,7 @@ const PIPELINE_CODES: Record<PipelineErrorKind, string> = {
   "later-stages-done": "later_stages_done",
   "later-chapters-processed": "later_chapters_processed",
   "glossary-not-done": "glossary_not_done",
+  "batch-range": "batch_range",
 };
 
 async function readOptionalJson(request: Request): Promise<unknown> {
@@ -155,12 +185,13 @@ export function createApp(deps: ApiDeps): Hono {
     limits: { ...deps.limits, ...stripUndefined(limits ?? {}) },
   });
 
-  const translation = (limits?: Partial<ChunkLimits>): TranslationDeps => ({
+  const translation = (limits?: Partial<ChunkLimits>, check = true): TranslationDeps => ({
     novels: deps.novels,
     glossaries: deps.glossaries,
     analyses: deps.analyses,
     steps: deps.steps,
-    ...(deps.memory && { memory: deps.memory }),
+    // 不檢查：不給前文記憶，翻譯流程就會略過檢查
+    ...(check && deps.memory && { memory: deps.memory }),
     ...(deps.reports && { reports: deps.reports }),
     limits: { ...deps.limits, ...stripUndefined(limits ?? {}) },
   });
@@ -186,6 +217,39 @@ export function createApp(deps: ApiDeps): Hono {
     return c.json(await deps.glossaries.get(c.req.param("novelId")));
   });
 
+  // ---- 多章詞表流程（選用）：一段連續章節一起跑階段一到四，各階段內的模型呼叫同時送出 ----
+  app.post("/novels/:novelId/glossary/batch", async (c) => {
+    const { novelId } = c.req.param();
+    const { from, to, concurrency, through, ...limits } = parseBody(batchBodySchema, await readOptionalJson(c.req.raw));
+    const result = await exclusive<unknown>(novelId, () =>
+      processGlossaryBatch(
+        { ...pipeline(limits), ...(deps.checkpoints && { checkpoints: deps.checkpoints }) },
+        {
+          novelId,
+          from,
+          to,
+          ...(concurrency !== undefined && { concurrency }),
+          ...(through !== undefined && { through }),
+          signal: c.req.raw.signal,
+        },
+      ),
+    );
+    return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
+  });
+
+  // ---- 多章翻譯流程（選用）：一段連續章節一起翻譯（視角、正文＋依序檢查、標題） ----
+  app.post("/novels/:novelId/translate/batch", async (c) => {
+    const { novelId } = c.req.param();
+    const { from, to, concurrency, check, recheck, ...limits } = parseBody(translateBatchBodySchema, await readOptionalJson(c.req.raw));
+    const result = await exclusive<unknown>(novelId, () =>
+      processTranslationBatch(
+        { ...translation(limits, check ?? true), ...(deps.checkpoints && { checkpoints: deps.checkpoints }) },
+        { novelId, from, to, ...(concurrency !== undefined && { concurrency }), ...(recheck && { recheck }), signal: c.req.raw.signal },
+      ),
+    );
+    return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
+  });
+
   // ---- 整章：把還沒完成的階段依序跑完 ----
   app.post("/novels/:novelId/chapters/:chapterId/process", async (c) => {
     const { novelId, chapterId } = c.req.param();
@@ -199,9 +263,9 @@ export function createApp(deps: ApiDeps): Hono {
   // ---- 翻譯：把還沒完成的翻譯階段依序跑完（翻譯沒完成時從斷掉的小塊繼續） ----
   app.post("/novels/:novelId/chapters/:chapterId/translate", async (c) => {
     const { novelId, chapterId } = c.req.param();
-    const body = parseBody(processBodySchema, await readOptionalJson(c.req.raw));
+    const { check, ...limits } = parseBody(translateBodySchema, await readOptionalJson(c.req.raw));
     const result = await exclusive<unknown>(novelId, () =>
-      processTranslation(translation(body), { novelId, chapterId, signal: c.req.raw.signal }),
+      processTranslation(translation(limits, check ?? true), { novelId, chapterId, signal: c.req.raw.signal }),
     );
     return result === "busy" ? c.json(busy(novelId), 409) : c.json(result);
   });

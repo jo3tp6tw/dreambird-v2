@@ -75,7 +75,7 @@ function fakeMemory() {
 
 /** 假譯者：有「형」就譯成 大哥；第 2 段故意譯成 哥哥（跟前文不一致）。 */
 function translateAnswer(input: LlmInput): unknown {
-  const body = section(input.messages[0]?.content ?? "", "【要翻譯的文本】\n");
+  const body = section(input.messages[0]?.content ?? "", "【要翻译的文本】\n");
   const lines = [...body.matchAll(/^\[(\d+)\] (.*)$/gm)].map((m) => {
     const brother = (m[2] ?? "").includes("형") ? (m[1] === "2" ? "哥哥" : "大哥") : "";
     return { index: Number(m[1]), text: `譯${m[1]}${brother}` };
@@ -86,15 +86,15 @@ function translateAnswer(input: LlmInput): unknown {
 /** 假校對：這一段的譯文有「哥哥」而前文有「大哥」，就回報。 */
 function checkAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
-  const current = section(user, "【這一段】\n");
-  const wordsSection = section(user, "【要檢查的詞，以及它在前文出現過的段落】\n");
+  const current = section(user, "【这一段】\n");
+  const wordsSection = section(user, "【要检查的词，以及它在前文出现过的段落】\n");
   const m = /■ \[(\d+)\] 형/.exec(wordsSection);
   const flagged = current.includes("哥哥") && wordsSection.includes("大哥") && m !== null;
   return { issues: flagged ? [{ id: Number(m[1]), current: "哥哥", previous: "大哥", reason: "同一個人" }] : [] };
 }
 
 function reviseAnswer(input: LlmInput): unknown {
-  const translation = section(input.messages[0]?.content ?? "", "【現在的譯文】\n");
+  const translation = section(input.messages[0]?.content ?? "", "【现在的译文】\n");
   return { text: translation.replace("哥哥", "大哥") };
 }
 
@@ -109,7 +109,7 @@ function setup(options: { withMemory?: boolean; override?: (input: LlmInput) => 
     if (step === "check-consistency") return checkAnswer(input);
     if (step === "revise-text") return reviseAnswer(input);
     if (step === "translate-title") {
-      const body = section(input.messages[0]?.content ?? "", "【要翻譯的標題】\n");
+      const body = section(input.messages[0]?.content ?? "", "【要翻译的标题】\n");
       return { titles: [...body.matchAll(/^\[(\d+)\] /gm)].map((m) => ({ index: Number(m[1]), text: `題${m[1]}` })) };
     }
     return scriptedHandler(input);
@@ -122,7 +122,7 @@ function setup(options: { withMemory?: boolean; override?: (input: LlmInput) => 
     novels,
     glossaries,
     analyses,
-    steps: { pov: step, translateText: step, translateTitle: step, check: step, revise: step },
+    steps: { pov: step, translateText: step, pick: step, fix: step, translateTitle: step, check: step, revise: step },
     limits: LIMITS,
     ...(options.withMemory !== false && { memory: fake.memory }),
   };
@@ -168,8 +168,8 @@ describe("翻譯之後的檢查與修改", () => {
 
     // 第二個小塊：「哥哥」跟前文的「大哥」不一致 → 修改
     const checkMessage = calls("check-consistency")[0]?.messages[0]?.content ?? "";
-    expect(checkMessage).toContain("原文：형은 대답하지 않았다.\n譯文：譯2哥哥");
-    expect(checkMessage).toContain("■ [1] 형\n  - 原文：나현이는 형을 불렀다.\n    譯文：譯1大哥");
+    expect(checkMessage).toContain("原文：형은 대답하지 않았다.\n译文：譯2哥哥");
+    expect(checkMessage).toContain("■ [1] 형\n  - 原文：나현이는 형을 불렀다.\n    译文：譯1大哥");
     expect(report.translateText?.chunks[1]?.checked).toEqual([
       {
         index: 2,
@@ -183,12 +183,12 @@ describe("翻譯之後的檢查與修改", () => {
 
     // 第三個小塊：對照的前文是修改後的譯文，沒有問題就不修改
     const third = calls("check-consistency")[1]?.messages[0]?.content ?? "";
-    expect(third).toContain("原文：형은 대답하지 않았다.\n    譯文：譯2大哥");
+    expect(third).toContain("原文：형은 대답하지 않았다.\n    译文：譯2大哥");
     expect(third).not.toContain("哥哥");
     expect(report.translateText?.chunks[2]?.checked).toMatchObject([{ index: 4, issues: [] }]);
     expect(report.translateText?.chunks[2]?.checked?.[0]).not.toHaveProperty("revision");
     // 翻譯的前文也是修改後的
-    expect(calls("translate-text")[2]?.messages[0]?.content).toContain("譯文：譯2大哥");
+    expect(calls("translate-text")[2]?.messages[0]?.content).toContain("译文：譯2大哥");
 
     // 寫出的譯文是修改後的
     expect((await novels.getTranslation("novel-t", "c1"))?.[2]).toEqual({ paragraph: "譯2大哥" });
@@ -218,14 +218,14 @@ describe("翻譯之後的檢查與修改", () => {
     expect(remembered[before]?.map((p) => p.key)).toEqual(["c1#1", "c1#2", "c1#4", "c1#5"]);
     expect(lookups.at(-1)?.before).toEqual([1, 1]);
     const message = calls("check-consistency").at(-1)?.messages[0]?.content ?? "";
-    expect(message).toContain("原文：형이 웃었다.\n譯文：譯1大哥");
+    expect(message).toContain("原文：형이 웃었다.\n译文：譯1大哥");
     // 最近的三段，最像的在前；用的是第 1 章修改後的譯文
-    expect(section(message, "【要檢查的詞，以及它在前文出現過的段落】\n")).toBe(
+    expect(section(message, "【要检查的词，以及它在前文出现过的段落】\n")).toBe(
       [
         "■ [1] 형",
-        "  - 原文：나현이는 다시 형을 불렀다.\n    譯文：譯4大哥",
-        "  - 原文：형은 대답하지 않았다.\n    譯文：譯2大哥",
-        "  - 原文：나현이는 형을 불렀다.\n    譯文：譯1大哥",
+        "  - 原文：나현이는 다시 형을 불렀다.\n    译文：譯4大哥",
+        "  - 原文：형은 대답하지 않았다.\n    译文：譯2大哥",
+        "  - 原文：나현이는 형을 불렀다.\n    译文：譯1大哥",
       ].join("\n"),
     );
   });

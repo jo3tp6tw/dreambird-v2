@@ -10,8 +10,10 @@ import { createVllmAdapter } from "../adapters/llm/vllm";
 import { createFsNovelStore } from "../adapters/novel-store/fs";
 import { createFsReportStore } from "../adapters/report-store/fs";
 import { createFsTraceStore } from "../adapters/trace-store/fs";
+import { createHttpVerifier } from "../adapters/verifier/http";
 import { createHttpWordMemory } from "../adapters/word-memory/http";
 import { createApp } from "../api/app";
+import { withBestOf } from "../core/llm/best-of";
 import { bindModel } from "../core/llm/bind";
 import { compose, withRetry, withTimeout } from "../core/llm/middleware";
 import { withTrace } from "../core/llm/trace";
@@ -149,21 +151,43 @@ export async function composeApp(env: Env, options: ComposeOptions = {}): Promis
     };
   };
 
+  const verifier = env.VERIFIER_URL
+    ? createHttpVerifier({ baseUrl: env.VERIFIER_URL, ...(options.fetch && { fetch: options.fetch }) })
+    : undefined;
+  /** 有 verifier 時，這個步驟每次問 3 份再挑一份 */
+  const pickedDeps = async (step: FlowStep): Promise<StepDeps> => {
+    const deps = await stepDeps(step);
+    if (!verifier) return deps;
+    const criterion = await loadPrompt(promptsDir, `verify-${FLOW_PROFILES[step]}`);
+    const model = withBestOf(deps.model, {
+      verifier,
+      criterion,
+      onSelect: (e) =>
+        console.log(`${e.step ?? step}：${e.candidates} 份不同的回答，選第 ${e.verdict.index + 1} 份（${e.verdict.scores.map((s) => s.toFixed(2)).join("、")}）`),
+    });
+    return { ...deps, model };
+  };
+
   const steps: PipelineDeps["steps"] & TranslationDeps["steps"] = {
-    extractNames: await stepDeps("extract-names"),
-    extractTerms: await stepDeps("extract-terms"),
-    classify: await stepDeps("classify"),
-    merge: await stepDeps("merge"),
-    translateNames: await stepDeps("translate-names"),
-    translateTerms: await stepDeps("translate-terms"),
-    pov: await stepDeps("pov"),
-    translateText: await stepDeps("translate-text"),
+    extractNames: await pickedDeps("extract-names"),
+    extractTerms: await pickedDeps("extract-terms"),
+    classify: await pickedDeps("classify"),
+    merge: await pickedDeps("merge"),
+    translateNames: await pickedDeps("translate-names"),
+    translateTerms: await pickedDeps("translate-terms"),
+    pov: await pickedDeps("pov"),
+    translateText: {
+      ...(await stepDeps("translate-text")),
+      ...(verifier && { bestOf: { verifier, criterion: await loadPrompt(promptsDir, "verify-translation") } }),
+    },
     check: await stepDeps("check"),
     revise: await stepDeps("revise"),
     record: await stepDeps("record"),
     decide: await stepDeps("decide"),
     judge: await stepDeps("judge"),
-    translateTitle: await stepDeps("translate-title"),
+    pick: await stepDeps("pick"),
+    fix: await stepDeps("fix"),
+    translateTitle: await pickedDeps("translate-title"),
   };
 
   return createApp({

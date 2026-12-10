@@ -1,0 +1,19 @@
+{
+  "extract-names": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "extract-terms": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "classify": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "merge": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "gender": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "translate-names": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "translate-terms": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "pov": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "translate-text": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "check": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "revise": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "pick": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "fix": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "translate-title": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "record": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "decide": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288},
+  "judge": {"temperature": 1.0, "topP": 0.95, "topK": 20, "presencePenalty": 0, "reasoning": {"effort": "high"}, "maxTokens": 16384, "thinkingTokenBudget": 12288}
+}

@@ -64,9 +64,9 @@ describe("一章的完整流程", () => {
     expect(report.classify?.candidateGroups).toBe(1);
     expect(report.classify?.merges).toEqual([{ ids: ["p1", "p2"], merged: "p1" }]);
     const classifyMessage = calls("classify-characters")[0]?.messages[0]?.content ?? "";
-    expect(classifyMessage).toContain("[p1] 나현이（譯名：娜賢）");
+    expect(classifyMessage).toContain("[p1] 나현이（译名：娜賢）");
     expect(classifyMessage).toContain("[p2] 백나현");
-    expect(classifyMessage).toContain("第 c1 章"); // 參考文本來自之前的章節
+    expect(classifyMessage).toContain("第 c1 章"); // 参考文本來自之前的章節
     expect(classifyMessage).toContain("第 c2 章");
 
     // 流程三：性別
@@ -74,7 +74,7 @@ describe("一章的完整流程", () => {
 
     // 人名譯名：백나현 的翻譯請求裡帶有同角色 나현이 的譯名
     const translateMessage = calls("translate-names").at(-1)?.messages[0]?.content ?? "";
-    expect(translateMessage).toContain("백나현（人名）｜性別：女（推測）｜同一角色的其他叫法：나현이→娜賢");
+    expect(translateMessage).toContain("백나현（人名）｜性别：女（推测）｜同一角色的其他叫法：나현이→娜賢");
 
     const g = await glossaryOnDisk();
     expect(g.characters).toHaveLength(1);
@@ -253,7 +253,7 @@ describe("詞與編號檢查", () => {
     const report = await run(deps, "c1");
     expect(report.extractTerms?.chunks[0]?.dropped).toEqual([
       { kind: "term", value: "없는 용어", reason: "not-in-text" },
-      { kind: "term", value: "나현이", reason: "is-name" }, // 人名提取已經收了，術語提取不能再收
+      { kind: "term", value: "나현이", reason: "is-name" }, // 人名提取已經收了，术语提取不能再收
     ]);
     expect(report.merge?.chunks[0]?.rejected).toEqual([{ kind: "gender", ids: ["p99"], reason: "unknown-id" }]);
     const g = await glossaryOnDisk();

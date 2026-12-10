@@ -43,6 +43,9 @@ export const FLOW_PROFILES = {
   "translate-text": "translate-text",
   check: "check-consistency",
   revise: "revise-text",
+  // 複查：挑出可能翻錯的段落、逐段對照原文修改
+  pick: "pick-doubtful",
+  fix: "fix-translation",
   "translate-title": "translate-title",
   // 多章模式的用詞檢查（文檔 05 §9.5）
   record: "record-renderings",
@@ -82,6 +85,8 @@ export function buildProfiles(settings: {
           ...base,
           id,
           provider,
+          // 本機一次只跑一個請求，速度也慢，逾時給長一點（排隊的時間也算在內）
+          timeoutMs: 1_800_000,
           // 基礎版：不帶任何快取參數
           options: { maxTokens: settings.maxTokens, temperature: 0, reasoningEffort: "high" },
         }
@@ -170,6 +175,8 @@ export const profileOverridesSchema = z
     "translate-text": stepOverrideSchema.optional(),
     check: stepOverrideSchema.optional(),
     revise: stepOverrideSchema.optional(),
+    pick: stepOverrideSchema.optional(),
+    fix: stepOverrideSchema.optional(),
     "translate-title": stepOverrideSchema.optional(),
     record: stepOverrideSchema.optional(),
     decide: stepOverrideSchema.optional(),
@@ -234,10 +241,12 @@ export function applyOverrides(profiles: readonly ModelProfile[], overrides: Pro
       throw new Error("baseUrl / apiKey / thinkingKwarg / stream 只適用於 vllm");
     }
     if (o.thinking !== undefined) throw new Error("thinking 只適用於 vllm");
-    if (o.topP !== undefined || o.topK !== undefined || o.presencePenalty !== undefined) {
-      throw new Error("topP / topK / presencePenalty 只適用於 vllm");
+    if (profile.provider !== "polystrata") {
+      if (o.topP !== undefined || o.topK !== undefined || o.presencePenalty !== undefined) {
+        throw new Error("topP / topK / presencePenalty 只適用於 vllm 與 polystrata");
+      }
+      if (o.thinkingTokenBudget !== undefined) throw new Error("thinkingTokenBudget 只適用於 vllm 與 polystrata");
     }
-    if (o.thinkingTokenBudget !== undefined) throw new Error("thinkingTokenBudget 只適用於 vllm");
     if (o.reasoning && (typeof o.reasoning.effort === "number" || o.reasoning.effort === "max")) {
       throw new Error("reasoning.effort 的整數與 max 只適用於 vllm");
     }
@@ -249,6 +258,12 @@ export function applyOverrides(profiles: readonly ModelProfile[], overrides: Pro
       const options: PolyStrataOptions = { ...profile.options };
       if (o.maxTokens !== undefined) options.maxTokens = o.maxTokens;
       if (o.temperature !== undefined) options.temperature = o.temperature;
+      if (o.topP !== undefined) options.topP = o.topP;
+      if (o.topK === null) delete options.topK;
+      else if (o.topK !== undefined) options.topK = o.topK;
+      if (o.presencePenalty === null) delete options.presencePenalty;
+      else if (o.presencePenalty !== undefined) options.presencePenalty = o.presencePenalty;
+      if (o.thinkingTokenBudget !== undefined) options.thinkingTokenBudget = o.thinkingTokenBudget;
       if (reasoning === null) delete options.reasoningEffort;
       else if (reasoning !== undefined) {
         // PolyStrata 沒有 minimal 檔位，用最接近的 low

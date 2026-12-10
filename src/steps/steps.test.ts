@@ -28,10 +28,10 @@ const deps = (model: ReturnType<typeof createFakeModel>) => ({ model, systemProm
 describe("流程一 extract-names", () => {
   it("訊息：已收錄且出現的人名列在前面，標題加標記，skip 不送出；不提術語", () => {
     const text = buildExtractNamesMessage(glossary(), items);
-    expect(text).toContain("【已收錄的人名（不要重複輸出）】\n서하윤、하윤");
+    expect(text).toContain("【已收录的人名（不要重复输出）】\n서하윤、하윤");
     expect(text).not.toContain("이도현"); // 沒出現
-    expect(text).not.toContain("術語");
-    expect(text).toContain("[標題] 1화 상태창");
+    expect(text).not.toContain("术语");
+    expect(text).toContain("[标题] 1화 상태창");
     expect(text).not.toContain("***");
   });
 
@@ -62,15 +62,15 @@ describe("流程一 extract-names", () => {
 describe("流程二 extract-terms", () => {
   it("訊息：這段文字裡的人名（不要收）、已收錄的術語、文本", () => {
     const text = buildExtractTermsMessage(glossary(), items);
-    expect(text).toContain("【這段文字裡的人名（不是術語，不要收）】\n서하윤、하윤");
-    expect(text).toContain("【已收錄的術語（不要重複輸出）】\n상태창、천둥 길드");
+    expect(text).toContain("【这段文字里的人名（不是术语，不要收）】\n서하윤、하윤");
+    expect(text).toContain("【已收录的术语（不要重复输出）】\n상태창、천둥 길드");
     expect(text).not.toContain("이도현");
-    expect(text).toContain("[標題] 1화 상태창");
+    expect(text).toContain("[标题] 1화 상태창");
   });
 
   it("文本每一行標上行號（用傳入的 item 索引，標題行再標 [標題]）", () => {
     const text = buildExtractTermsMessage(glossary(), items, [10, 11, 12, 13]);
-    expect(text).toContain("[10] [標題] 1화 상태창");
+    expect(text).toContain("[10] [标题] 1화 상태창");
     expect(text).toContain("[11] 서하윤은 상태창을 열었다.");
     expect(text).toContain("[13] 그녀는 천둥 길드로 향했다.");
     expect(buildExtractTermsMessage(glossary(), items)).toContain("[1] 서하윤은 상태창을 열었다.");
@@ -144,7 +144,7 @@ describe("流程三 classify", () => {
     const result = await classifyGroup(deps(model), { characters: g.characters, passages });
     expect(result.groups).toEqual([]);
     const sent = model.calls[0]?.messages[0]?.content ?? "";
-    expect(sent).toContain("[p1] 서하윤（譯名：徐夏潤）、하윤");
+    expect(sent).toContain("[p1] 서하윤（译名：徐夏潤）、하윤");
     expect(sent).toContain("(1，第 1 章)");
   });
 });
@@ -154,8 +154,8 @@ describe("流程三 merge", () => {
     const present = charactersInChunk(glossary(), items);
     expect(present.map((p) => p.character.id)).toEqual(["p1"]); // 이도현 沒出現
     const text = buildMergeMessage(present, items);
-    expect(text).toContain("[p1] 叫法：서하윤、하윤｜這段出現：서하윤、하윤｜目前性別：不明");
-    expect(text).toContain("[標題] 1화 상태창");
+    expect(text).toContain("[p1] 叫法：서하윤、하윤｜这段出现：서하윤、하윤｜目前性别：不明");
+    expect(text).toContain("[标题] 1화 상태창");
   });
 
   it("verifyMerge：id 必須在清單內且至少兩個", () => {
@@ -205,9 +205,9 @@ describe("流程五、六 translate-names／translate-terms", () => {
     let g = glossary();
     g = setTranslation(g, "서하윤", "徐夏潤").glossary;
     const text = buildTranslateMessage(g, wordsToTranslate(g, items, "person"), items);
-    expect(text).toContain("하윤（人名）｜性別：不明｜同一角色的其他叫法：서하윤→徐夏潤");
-    expect(text).not.toContain("（術語）");
-    expect(text).not.toContain("【這段文字裡已有譯名的人名】");
+    expect(text).toContain("하윤（人名）｜性别：不明｜同一角色的其他叫法：서하윤→徐夏潤");
+    expect(text).not.toContain("（术语）");
+    expect(text).not.toContain("【这段文字里已有译名的人名】");
     expect(text).toContain("【文本】");
   });
 
@@ -216,11 +216,11 @@ describe("流程五、六 translate-names／translate-terms", () => {
     g = setTranslation(g, "서하윤", "徐夏潤").glossary;
     g = setTranslation(g, "상태창", "狀態視窗").glossary;
     const text = buildTranslateMessage(g, wordsToTranslate(g, items, "term"), items);
-    expect(text).toContain("천둥 길드（術語）");
-    expect(text).not.toContain("상태창（術語）"); // 已有譯名，不用再翻
+    expect(text).toContain("천둥 길드（术语）");
+    expect(text).not.toContain("상태창（术语）"); // 已有譯名，不用再翻
     expect(text).not.toContain("（人名）");
-    expect(text).toContain("【這段文字裡已有譯名的術語】\n상태창→狀態視窗");
-    expect(text).toContain("【這段文字裡已有譯名的人名】\n서하윤→徐夏潤");
+    expect(text).toContain("【这段文字里已有译名的术语】\n상태창→狀態視窗");
+    expect(text).toContain("【这段文字里已有译名的人名】\n서하윤→徐夏潤");
   });
 
   it("verifyTranslations：只收清單裡的詞、非空、不重複", () => {
@@ -305,7 +305,7 @@ describe("多章用詞檢查 consistency", () => {
           { ids: [1, 2], target: 1, reason: "同一件事" },
           { ids: [2, 3], target: 3, reason: "重複" },
           { ids: [3], target: 3, reason: "只有一個" },
-          { ids: [1, 3], target: 2, reason: "統一用詞不在組內" },
+          { ids: [1, 3], target: 2, reason: "统一用词不在組內" },
         ],
       },
       input,

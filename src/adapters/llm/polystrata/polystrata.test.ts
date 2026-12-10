@@ -96,6 +96,18 @@ describe("請求", () => {
     expect((captured[0]?.init.headers as Record<string, string>).Authorization).toBe("Bearer secret");
   });
 
+  it("取樣時每次請求帶不同的 seed；temperature 0 不帶", async () => {
+    const captured: Captured[] = [];
+    const sampled = modelWith(fakeFetch({ body: ok("x") }, captured), { maxTokens: 10, temperature: 1 });
+    await sampled.generate(input);
+    await sampled.generate(input);
+    await modelWith(fakeFetch({ body: ok("x") }, captured), { maxTokens: 10, temperature: 0 }).generate(input);
+    const [first, second, greedy] = captured.map((c) => c.body.seed);
+    expect(first).toBeGreaterThan(0);
+    expect(second).not.toBe(first);
+    expect(greedy).toBeUndefined();
+  });
+
   it("基礎版：請求裡沒有任何快取相關欄位", () => {
     const body = buildRequestBody({ ...input, model: "m", options: { maxTokens: 1, reasoningEffort: "low" } });
     expect(Object.keys(body).filter((k) => /cache|prefix|checkpoint|session/i.test(k))).toEqual([]);

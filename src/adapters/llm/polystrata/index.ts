@@ -1,3 +1,5 @@
+import { randomInt } from "node:crypto";
+import { Agent, fetch as undiciFetch } from "undici";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import {
@@ -18,11 +20,20 @@ export interface PolyStrataConnection {
   baseUrl?: string;
   /** 伺服器的 config 設了 api_key 才需要 */
   apiKey?: string;
-  /** 測試用：取代全域 fetch */
+  /** 測試用：取代預設的 fetch */
   fetch?: typeof fetch;
 }
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
+
+/**
+ * 伺服器寫完整份答案才回應，可能超過 5 分鐘；Node 內建的 fetch 等 5 分鐘沒收到資料就會斷線，而且不能調。
+ * 這裡取消那個限制，逾時只由 profile 的 timeoutMs 管（withTimeout 會中止請求）。
+ */
+function createPatientFetch(): typeof fetch {
+  const dispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+  return ((url: string, init: object) => undiciFetch(url, { ...init, dispatcher })) as unknown as typeof fetch;
+}
 
 const responseSchema = z
   .object({
@@ -104,6 +115,10 @@ export function buildRequestBody(req: AdapterRequest<PolyStrataOptions>): Record
     stream: false,
     ...(options.temperature !== undefined && { temperature: options.temperature }),
     ...(options.reasoningEffort && { reasoning_effort: options.reasoningEffort }),
+    ...(options.topP !== undefined && { top_p: options.topP }),
+    ...(options.topK !== undefined && { top_k: options.topK }),
+    ...(options.presencePenalty !== undefined && { presence_penalty: options.presencePenalty }),
+    ...(options.thinkingTokenBudget !== undefined && { reasoning_budget_tokens: options.thinkingTokenBudget }),
     ...(req.output?.type === "json" && {
       response_format: {
         type: "json_schema",
@@ -115,7 +130,7 @@ export function buildRequestBody(req: AdapterRequest<PolyStrataOptions>): Record
 
 export function createPolyStrataAdapter(connection: PolyStrataConnection = {}): LlmAdapter<PolyStrataOptions> {
   const baseUrl = (connection.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const doFetch = connection.fetch ?? fetch;
+  const doFetch = connection.fetch ?? createPatientFetch();
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -131,7 +146,9 @@ export function createPolyStrataAdapter(connection: PolyStrataConnection = {}): 
       if (req.signal?.aborted) throw fail("請求已被取消", "aborted");
 
       const startedAt = Date.now();
-      const body = buildRequestBody(req);
+      // 伺服器沒收到 seed 時用固定的 0：取樣時每次帶不同的 seed，同一個提示重問或翻多份才會有不同的答案
+      const sampled = req.options.temperature !== 0;
+      const body = { ...buildRequestBody(req), ...(sampled && { seed: randomInt(1, 2 ** 31) }) };
 
       let response: Response;
       try {

@@ -21,6 +21,7 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | `EXTRACT_MAX_TOKENS` | 32768 | 單次回應上限（含 reasoning；profile 的 reasoning 為 high，額度要給足） |
 | `PROFILES_FILE` | 無 | 每個步驟單獨設定的 JSON 檔（見下） |
 | `WORD_MEMORY_URL` | 無 | 前文記憶服務（`sidecar/server.py`）的位址。有設定時，翻譯後會檢查用詞是否跟前文一致（文檔 05 §5）；沒設定就不檢查 |
+| `VERIFIER_URL` | 無 | verifier 服務（`poly-strata/verifier/serve_verify.py`）的位址。有設定時，詞表各步驟、視角、正文、標題每次都做 3 份再挑一份（正文見文檔 05 §4，其他見文檔 01 §8）；用詞檢查與修改不用。沒設定就只做一份 |
 | `NOVELS_DIR` | `./data/novels` | 小說根資料夾 |
 | `PROMPTS_DIR` | `./prompts` | |
 | `PORT` | 3000 | |
@@ -33,13 +34,13 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | `GET /health` | 存活檢查 |
 | `GET /novels/:novelId/glossary` | 讀取詞表；還沒有則回空詞表 |
 | `POST /novels/:novelId/glossary/batch` | 多章模式（選用，文檔 03 §8.5）：本體 `{ "from", "to", "concurrency"?, "through"?, "bigMaxChars"?, "smallMaxChars"? }`，把這段章節一起跑階段一到四；`through: "translate-terms"` 時接著跑五、六（文檔 03 §8.6）。回傳 `ran`（這次跑的階段）、`reports`（每章的報告）、`reusedCalls`（取用暫存的次數）、`usage` |
-| `POST /novels/:novelId/translate/batch` | 多章翻譯（選用，文檔 05 §9.5）：本體 `{ "from", "to", "concurrency"?, "check"?, "bigMaxChars"?, "smallMaxChars"? }`，把這段章節一起翻譯（視角、正文初譯＋依序檢查、標題）；`check: false` 不檢查，直接採用初譯。回傳格式同多章詞表流程 |
+| `POST /novels/:novelId/translate/batch` | 多章翻譯（選用，文檔 05 §9.5）：本體 `{ "from", "to", "concurrency"?, "check"?, "bigMaxChars"?, "smallMaxChars"? }`，把這段章節一起翻譯（視角、正文初譯＋用詞檢查、複查、標題）；`check: false` 不檢查，直接採用初譯。回傳格式同多章詞表流程 |
 | `POST /novels/:novelId/chapters/:chapterId/process` | 對該章節把還沒完成的階段依序跑完（提取、分類、合併與定性別、譯名；同步，跑完才回應） |
-| `POST /novels/:novelId/chapters/:chapterId/translate` | 翻譯（文檔 05）：把還沒完成的翻譯前分析、翻譯正文、翻譯標題依序跑完；翻譯沒完成時從斷掉的小塊繼續。本體可帶 `check: false`（不檢查用詞，直接採用初譯；預設會檢查）。這一章的詞表流程要先完成（否則 `glossary_not_done`）；標題翻譯要求前一章的標題已翻譯（否則 `previous_not_done`） |
+| `POST /novels/:novelId/chapters/:chapterId/translate` | 翻譯（文檔 05）：把還沒完成的視角、翻譯正文、複查、翻譯標題依序跑完；翻譯沒完成時從斷掉的小塊繼續。本體可帶 `check: false`（不檢查用詞，直接採用初譯；預設會檢查）。這一章的詞表流程要先完成（否則 `glossary_not_done`）；標題翻譯要求前一章的標題已翻譯（否則 `previous_not_done`） |
 | `GET /novels/:novelId/chapters/:chapterId/translation` | 讀取譯文；還沒有則 404 |
 | `GET /novels/:novelId/chapters/:chapterId/analysis` | 讀取分析檔：視角、暫時術語、翻譯進度與章節術語；還沒有則 404 |
-| `GET /novels/:novelId/chapters/:chapterId/stages` | 七個階段（詞表四個、翻譯三個）各自是否完成、有沒有存下報告；翻譯進行中附已完成的小塊數 |
-| `GET /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨查看某個階段的報告（`extract-names`、`extract-terms`、`classify`、`merge`、`translate-names`、`translate-terms`、`pov`、`translate-text`、`translate-title`） |
+| `GET /novels/:novelId/chapters/:chapterId/stages` | 十個階段（詞表六個、翻譯四個）各自是否完成、有沒有存下報告；翻譯進行中附已完成的小塊數 |
+| `GET /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨查看某個階段的報告（`extract-names`、`extract-terms`、`classify`、`merge`、`translate-names`、`translate-terms`、`pov`、`translate-text`、`review-text`、`translate-title`） |
 | `GET /novels/:novelId/chapters/:chapterId/stages/:stage/trace` | 這個階段每一次呼叫模型的紀錄：送出的 system 與 messages、使用的設定、回應或錯誤 |
 | `POST /novels/:novelId/chapters/:chapterId/stages/:stage` | 單獨執行某個階段；已完成的要重跑時帶 `{ "rerun": true }` |
 | `DELETE /novels/:novelId/chapters/:chapterId/stages/:stage` | 重設：把這個階段和之後的階段改回未完成 |
@@ -84,7 +85,9 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 }
 ```
 
-步驟名稱：`extract-names`、`extract-terms`、`classify`、`merge`、`gender`、`translate-names`、`translate-terms`、`pov`、`translate-text`、`check`、`revise`、`translate-title`。
+本機 Qwen4（PolyStrata）用的設定在 `config/profiles.qwen4.json`：取樣值是官方模型頁對思考模式的建議。
+
+步驟名稱：`extract-names`、`extract-terms`、`classify`、`merge`、`gender`、`translate-names`、`translate-terms`、`pov`、`translate-text`、`check`、`revise`、`pick`、`fix`、`translate-title`。
 
 可用欄位：`model`、`promptVariant`、`timeoutMs`、`retry`、`maxTokens`、`temperature`、`reasoning`（`null` = 不送）、`provider`（OpenRouter 的供應商路由偏好）。未知的步驟或欄位、不合法的值，啟動時就失敗並說明原因。
 
@@ -113,7 +116,7 @@ key 只從環境變數讀取，不寫進任何檔案。缺少或不合法時，�
 | 504 | `llm_timeout` | 超過逾時 |
 | 500 | `internal_error` | 未預期錯誤，不回傳細節 |
 
-流程中途失敗時，`stage`（`extract-names`／`extract-terms`／`classify`／`merge`／`translate-names`／`translate-terms`／`pov`／`translate-text`／`translate-title`）指出是哪個階段，`unit`／`totalUnits` 指出是該階段的第幾個單位；已完成的階段已經存進詞表，重跑會從失敗的階段繼續。
+流程中途失敗時，`stage`（`extract-names`／`extract-terms`／`classify`／`merge`／`translate-names`／`translate-terms`／`pov`／`translate-text`／`review-text`／`translate-title`）指出是哪個階段，`unit`／`totalUnits` 指出是該階段的第幾個單位；已完成的階段已經存進詞表，重跑會從失敗的階段繼續。
 
 ## 4. 組裝層
 

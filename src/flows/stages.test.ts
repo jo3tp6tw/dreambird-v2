@@ -43,7 +43,7 @@ describe("單獨執行一個階段", () => {
     expect(extract.extractNames?.chunks[0]?.added.characters).toEqual(["나현이"]);
     expect(extract.extractTerms).toBeUndefined();
     expect(calls("extract-terms")).toHaveLength(0);
-    expect((await glossary()).terms).toEqual([]); // 術語還沒抽
+    expect((await glossary()).terms).toEqual([]); // 术语還沒抽
     expect((await glossary()).chapters.c1?.stages).toEqual(["extract-names"]);
 
     const terms = await runStage(deps, { ...base, chapterId: "c1", stage: "extract-terms" });
@@ -56,7 +56,7 @@ describe("單獨執行一個階段", () => {
 
     await runStage(deps, { ...base, chapterId: "c1", stage: "translate-names" });
     expect((await glossary()).characters[0]?.forms[0]?.translation).toBe("娜賢");
-    expect((await glossary()).terms[0]?.translation).toBeUndefined(); // 術語譯名還沒跑
+    expect((await glossary()).terms[0]?.translation).toBeUndefined(); // 术语譯名還沒跑
     expect(calls("translate-terms")).toHaveLength(0);
 
     await runStage(deps, { ...base, chapterId: "c1", stage: "translate-terms" });

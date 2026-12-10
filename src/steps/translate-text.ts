@@ -3,7 +3,8 @@ import { type PovSegment, type TranslatedLine, povFor } from "../core/analysis";
 import type { IndexedItem } from "../core/chunk";
 import { type Glossary, findCharacterBySource, findHits } from "../core/glossary";
 import { itemsText } from "../core/text";
-import type { Usage } from "../ports/llm";
+import { LlmError, type Usage } from "../ports/llm";
+import type { Selection, Verifier } from "../ports/verifier";
 import { describePov, numberedBody } from "./pov";
 import { type CallOptions, type StepDeps, callMeta } from "./step";
 import { describeGender } from "./translate-words";
@@ -29,7 +30,7 @@ export const CONTEXT_BEFORE_CHARS = 1000;
 /** 後文：往後最多取幾個字的原文。 */
 export const CONTEXT_AFTER_CHARS = 500;
 
-/** 譯文段落數不對時，最多問幾次（含第一次）。 */
+/** 譯文段落數不對時，最多問幾次（含第一次）。翻多份時是最多幾輪：整輪都不合格才再來一輪。 */
 export const MAX_ALIGN_ATTEMPTS = 2;
 
 export class MisalignedOutputError extends Error {
@@ -112,7 +113,7 @@ export function describeForm(glossary: Glossary, form: string): string {
   const character = findCharacterBySource(glossary, form);
   if (!character) return form;
   const translation = character.forms.find((f) => f.source === form)?.translation;
-  const parts = [translation ? `譯名：${translation}` : "尚無譯名", `性別：${describeGender(character)}`];
+  const parts = [translation ? `译名：${translation}` : "尚无译名", `性别：${describeGender(character)}`];
   return `${form}（${parts.join("，")}）`;
 }
 
@@ -134,14 +135,14 @@ export function glossarySection(glossary: Glossary, text: string): string | unde
       const forms = presentForms
         .map((source) => {
           const translation = character.forms.find((f) => f.source === source)?.translation;
-          return `${source}→${translation ?? "（尚無譯名）"}`;
+          return `${source}→${translation ?? "（尚无译名）"}`;
         })
         .join("、");
-      return `人名：${forms}（性別：${describeGender(character)}）`;
+      return `人名：${forms}（性别：${describeGender(character)}）`;
     }),
-    ...hits.terms.map((t) => `術語：${t.source}→${t.translation ?? "（尚無譯名）"}`),
+    ...hits.terms.map((t) => `术语：${t.source}→${t.translation ?? "（尚无译名）"}`),
   ];
-  return lines.length > 0 ? `【詞表】\n${lines.join("\n")}` : undefined;
+  return lines.length > 0 ? `【词表】\n${lines.join("\n")}` : undefined;
 }
 
 export function buildTranslateTextMessage(input: TranslateTextInput): string {
@@ -155,10 +156,10 @@ export function buildTranslateTextMessage(input: TranslateTextInput): string {
   const pov = povFor(input.pov, from, to);
   const describe = (form: string) => describeForm(input.glossary, form);
   if (pov.length === 1 && pov[0]) {
-    sections.push(`【敘述視角】\n${describePov(pov[0].segment, describe)}`);
+    sections.push(`【叙述视角】\n${describePov(pov[0].segment, describe)}`);
   } else if (pov.length > 1) {
     sections.push(
-      `【敘述視角】\n${pov.map((p) => `[${p.from}]～[${p.to}]：${describePov(p.segment, describe)}`).join("\n")}`,
+      `【叙述视角】\n${pov.map((p) => `[${p.from}]～[${p.to}]：${describePov(p.segment, describe)}`).join("\n")}`,
     );
   }
 
@@ -169,17 +170,17 @@ export function buildTranslateTextMessage(input: TranslateTextInput): string {
   // 前文
   if (input.previous.length > 0) {
     sections.push(
-      `【前文（已翻譯，只供參考，不要輸出）】\n${input.previous.map((p) => `原文：${p.source}\n譯文：${p.translation}`).join("\n\n")}`,
+      `【前文（已翻译，只供参考，不要输出）】\n${input.previous.map((p) => `原文：${p.source}\n译文：${p.translation}`).join("\n\n")}`,
     );
   }
 
   // 後文
   const following = input.following ?? [];
   if (following.length > 0) {
-    sections.push(`【後文（還沒翻譯，只供參考，不要翻譯、不要輸出）】\n${following.join("\n\n")}`);
+    sections.push(`【后文（还没翻译，只供参考，不要翻译、不要输出）】\n${following.join("\n\n")}`);
   }
 
-  sections.push(`【要翻譯的文本】\n${numberedBody(paragraphEntries(input.entries))}`);
+  sections.push(`【要翻译的文本】\n${numberedBody(paragraphEntries(input.entries))}`);
   return sections.join("\n\n");
 }
 
@@ -272,17 +273,53 @@ export function findInconsistencies(glossary: Glossary, sourceText: string, tran
 
 // ---------- 呼叫 ----------
 
+/** 翻多份再挑：有 verifier 時每個小塊翻幾份。 */
+export const TRANSLATE_CANDIDATES = 3;
+
+export interface TranslateTextDeps extends StepDeps {
+  /** 有的話，每個小塊翻 TRANSLATE_CANDIDATES 份，由 verifier 挑一份；沒有就只翻一份 */
+  bestOf?: {
+    verifier: Verifier;
+    /** 評分標準（prompts/verify-translation） */
+    criterion: string;
+  };
+}
+
+/** 翻多份再挑的紀錄。 */
+export interface CandidateSelection {
+  /** 合格、內容不同的候選有幾份 */
+  candidates: number;
+  /** 被淘汰的候選：原因 */
+  rejected: string[];
+  /** verifier 的結果；只剩一份、沒有呼叫 verifier 時沒有這個欄位 */
+  verdict?: Selection;
+}
+
 export interface TranslateTextResult {
   lines: TranslatedLine[];
   inconsistencies: Inconsistency[];
   /** 譯文段落不對齊而重問的次數 */
   retries: number;
+  /** 只有翻多份時才有 */
+  selection?: CandidateSelection;
+  /** 不含 verifier 的用量 */
   usage: Usage;
 }
 
+const VERIFY_NOTE =
+  "This is a literary translation task, not a coding task. Each \"trajectory\" is one candidate translation of the same " +
+  "source text, given as numbered paragraphs. The output format is already checked: judge only the translation.";
+
+const VERIFY_TASK = "把【要翻译的文本】从韩文翻成中文小说，一段对应一段。其他部分是翻译时的参考资料。";
+
+const candidateText = (lines: readonly TranslatedLine[]): string => lines.map((l) => `[${l.index}] ${l.text}`).join("\n");
+
+const isBadOutput = (error: unknown): error is MisalignedOutputError | UntranslatedOutputError =>
+  error instanceof MisalignedOutputError || error instanceof UntranslatedOutputError;
+
 /** 這個小塊沒有任何文字（只有 skip）時不呼叫 AI，回傳 undefined。 */
 export async function translateTextChunk(
-  deps: StepDeps,
+  deps: TranslateTextDeps,
   args: TranslateTextInput & CallOptions,
 ): Promise<TranslateTextResult | undefined> {
   const lines = textEntries(args.entries);
@@ -294,10 +331,8 @@ export async function translateTextChunk(
     paragraphEntries(args.entries).map((e) => [e.index, "paragraph" in e.item ? e.item.paragraph : ""]),
   );
 
-  let retries = 0;
-  let verified: TranslatedLine[] | undefined;
-
-  for (let attempt = 1; verified === undefined; attempt++) {
+  /** 翻一份並檢查；不合格時丟 MisalignedOutputError 或 UntranslatedOutputError */
+  const translateOnce = async (): Promise<TranslatedLine[]> => {
     const result = await deps.model.generate({
       system: deps.systemPrompt,
       messages: [{ role: "user", content: message }],
@@ -311,22 +346,57 @@ export async function translateTextChunk(
       usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + result.usage.cachedInputTokens;
     }
     const answer = translateTextSchema.parse(result.object);
-    try {
-      const candidate = verifyLines(answer.lines, lines.map((l) => l.index));
-      const untranslated = findUntranslatedLines(candidate, sourceByIndex);
-      if (untranslated.length > 0) {
-        throw new UntranslatedOutputError(
-          `譯文疑似漏翻韓文：段落 [${untranslated.join(", ")}]`,
-          untranslated,
-        );
+    const candidate = verifyLines(answer.lines, lines.map((l) => l.index));
+    const untranslated = findUntranslatedLines(candidate, sourceByIndex);
+    if (untranslated.length > 0) {
+      throw new UntranslatedOutputError(`譯文疑似漏翻韓文：段落 [${untranslated.join(", ")}]`, untranslated);
+    }
+    return candidate;
+  };
+
+  const rejected: string[] = [];
+  /** 翻好幾份，回傳合格而且內容不同的；一份都沒有就丟最後一個不合格的原因 */
+  const translateMany = async (): Promise<TranslatedLine[][]> => {
+    const candidates = new Map<string, TranslatedLine[]>();
+    let failure: unknown;
+    for (let i = 0; i < TRANSLATE_CANDIDATES; i++) {
+      try {
+        const candidate = await translateOnce();
+        const text = candidateText(candidate);
+        if (!candidates.has(text)) candidates.set(text, candidate);
+      } catch (error) {
+        // 格式不對也只淘汰這一份；連不上、逾時、取消等不是譯文的問題，直接失敗
+        if (!isBadOutput(error) && !(error instanceof LlmError && error.kind === "schema_validation")) throw error;
+        rejected.push(error.message);
+        failure = error;
       }
-      verified = candidate;
+    }
+    if (candidates.size === 0) throw failure;
+    return [...candidates.values()];
+  };
+
+  let retries = 0;
+  let candidates: TranslatedLine[][] | undefined;
+  for (let attempt = 1; candidates === undefined; attempt++) {
+    try {
+      candidates = deps.bestOf ? await translateMany() : [await translateOnce()];
     } catch (error) {
-      const retryable = error instanceof MisalignedOutputError || error instanceof UntranslatedOutputError;
-      if (!retryable || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
+      if (!isBadOutput(error) || attempt >= MAX_ALIGN_ATTEMPTS) throw error;
       retries++;
     }
   }
+
+  let verdict: Selection | undefined;
+  if (deps.bestOf && candidates.length > 1) {
+    verdict = await deps.bestOf.verifier.select({
+      problem: `${VERIFY_TASK}\n\n${message}`,
+      note: VERIFY_NOTE,
+      criteria: { "Translation quality": deps.bestOf.criterion },
+      candidates: candidates.map(candidateText),
+      ...(args.signal && { signal: args.signal }),
+    });
+  }
+  const verified = candidates[verdict?.index ?? 0] as TranslatedLine[];
 
   const sourceText = itemsText(paragraphEntries(args.entries).map((e) => e.item));
   const translation = verified.map((l) => l.text).join("\n");
@@ -334,6 +404,7 @@ export async function translateTextChunk(
     lines: verified,
     inconsistencies: findInconsistencies(args.glossary, sourceText, translation),
     retries,
+    ...(deps.bestOf && { selection: { candidates: candidates.length, rejected, ...(verdict && { verdict }) } }),
     usage,
   };
 }

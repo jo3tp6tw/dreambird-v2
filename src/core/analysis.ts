@@ -39,6 +39,28 @@ export const analysisSchema = z
       })
       .strict()
       .optional(),
+    /** 複查：挑出來的段落與改過的結果；全部改完才套用到 translate.lines */
+    review: z
+      .object({
+        /** 已經挑完幾個大塊 */
+        chunksPicked: z.number().int().min(0),
+        picks: z.array(z.object({ index: z.number().int().min(0), reasons: z.array(z.string()) }).strict()),
+        fixes: z.array(
+          z
+            .object({
+              index: z.number().int().min(0),
+              before: z.string(),
+              after: z.string(),
+              changed: z.boolean(),
+              meaning: z.string(),
+              rejected: z.enum(["empty", "untranslated"]).optional(),
+            })
+            .strict(),
+        ),
+        completedAt: z.string().optional(),
+      })
+      .strict()
+      .optional(),
     /** 標題翻譯 */
     title: z
       .object({
@@ -53,6 +75,7 @@ export const analysisSchema = z
 export type ChapterAnalysis = z.infer<typeof analysisSchema>;
 export type PovSegment = z.infer<typeof povSegmentSchema>;
 export type TranslatedLine = z.infer<typeof lineSchema>;
+export type ReviewProgress = NonNullable<ChapterAnalysis["review"]>;
 export type TranslateProgress = NonNullable<ChapterAnalysis["translate"]>;
 
 export function emptyAnalysis(chapterId: string): ChapterAnalysis {

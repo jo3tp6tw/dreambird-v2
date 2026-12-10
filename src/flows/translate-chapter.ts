@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type ChapterAnalysis, type PovSegment, type TranslatedLine, emptyAnalysis, startTranslate } from "../core/analysis";
+import { type ChapterAnalysis, type PovSegment, type ReviewProgress, type TranslatedLine, emptyAnalysis, startTranslate } from "../core/analysis";
 import type { ChapterItem, TranslationItem } from "../core/chapter";
 import { type ChunkLimits, DEFAULT_CHUNK_LIMITS, type IndexedItem, planChunks } from "../core/chunk";
 import { type Glossary, allWords, isChapterDone } from "../core/glossary";
@@ -12,12 +12,15 @@ import { type NovelStore, NovelStoreError } from "../ports/novel-store";
 import type { ReportStore } from "../ports/report-store";
 import type { ParagraphOrder, WordLookup, WordMemory } from "../ports/word-memory";
 import { type CheckWord, type Issue, type RejectedIssue, checkParagraph } from "../steps/check-consistency";
+import { type ReviewLine, fixParagraph, pickDoubtful } from "../steps/review-text";
 import { reviseParagraph } from "../steps/revise-text";
 import type { StepDeps } from "../steps/step";
 import { type PovNote, type RejectedPov, analyzePov, mergeAdjacent } from "../steps/pov";
 import {
+  type CandidateSelection,
   type Inconsistency,
   TRANSLATE_CHUNK_CHARS,
+  type TranslateTextDeps,
   contextAfter,
   contextBefore,
   translateTextChunk,
@@ -25,7 +28,7 @@ import {
 import { type BilingualLine, translateTitles } from "../steps/translate-title";
 import { PipelineError, StageFailedError } from "./process-chapter";
 
-// 翻譯流程（文檔 05）：視角 → 翻譯正文 → 翻譯標題。
+// 翻譯流程（文檔 05）：視角 → 翻譯正文 → 複查 → 翻譯標題。
 // 前提是這一章的詞表流程已經全部完成。翻譯只讀詞表，不寫詞表。
 // 各階段的結果與進度都存在這一章的分析檔。
 
@@ -36,7 +39,10 @@ export interface TranslationDeps {
   reports?: ReportStore;
   steps: {
     pov: StepDeps;
-    translateText: StepDeps;
+    translateText: TranslateTextDeps;
+    /** 複查：挑出可能翻錯的段落、逐段對照原文修改 */
+    pick: StepDeps;
+    fix: StepDeps;
     translateTitle: StepDeps;
     /** 檢查、修改：要跟前文記憶一起提供才會執行 */
     check?: StepDeps;
@@ -50,7 +56,7 @@ export interface TranslationDeps {
   memory?: WordMemory;
   /**
    * 大小塊的字元數上限；未指定用預設值。
-   * 視角流程用大塊；翻譯正文用小塊，小塊沒指定時是 TRANSLATE_CHUNK_CHARS（比詞表流程的小塊小）。
+   * 視角、複查用大塊；翻譯正文用小塊，小塊沒指定時是 TRANSLATE_CHUNK_CHARS（比詞表流程的小塊小）。
    */
   limits?: Partial<ChunkLimits>;
 }
@@ -106,9 +112,20 @@ export interface TranslateTextReport {
     context: { before: number; after: number };
     inconsistencies: Inconsistency[];
     retries: number;
+    /** 翻多份再挑的紀錄（沒有設定 verifier 時沒有這個欄位） */
+    selection?: CandidateSelection;
     /** 這個小塊裡有查到前文的段落（沒有檢查時沒有這個欄位） */
     checked?: ParagraphCheck[];
   }[];
+}
+
+export interface ReviewReport {
+  /** 這次呼叫了幾次模型（續跑時不含之前的） */
+  calls: number;
+  /** 每個大塊挑出幾段 */
+  chunks: { chunk: number; picked: number }[];
+  /** 挑出來的段落：理由、修改前後的譯文 */
+  paragraphs: (ReviewProgress["fixes"][number] & { source: string; reasons: string[] })[];
 }
 
 export interface TranslateTitleReport {
@@ -129,6 +146,7 @@ export interface TranslationReport {
   alreadyCompleted: TranslationStage[];
   pov?: PovReport;
   translateText?: TranslateTextReport;
+  reviewText?: ReviewReport;
   translateTitle?: TranslateTitleReport;
   usage: Usage;
 }
@@ -202,6 +220,7 @@ export function isTranslationStageDone(analysis: ChapterAnalysis | undefined, st
   if (!analysis) return false;
   if (stage === "pov") return analysis.pov !== undefined;
   if (stage === "translate-text") return analysis.translate?.completedAt !== undefined;
+  if (stage === "review-text") return analysis.review?.completedAt !== undefined;
   return analysis.title !== undefined;
 }
 
@@ -495,6 +514,7 @@ async function runTranslateText(ctx: Context): Promise<TranslateTextReport> {
       context: { before: previous.length, after: following.length },
       inconsistencies: result.inconsistencies,
       retries: result.retries,
+      ...(result.selection && { selection: result.selection }),
       ...(outcome && { checked: outcome.checked }),
     });
   }
@@ -506,6 +526,93 @@ async function runTranslateText(ctx: Context): Promise<TranslateTextReport> {
   progress.completedAt = new Date().toISOString();
   await persist(ctx);
   return report;
+}
+
+// ---------- 複查（大塊） ----------
+
+/**
+ * 挑：每個大塊只看譯文，挑出可能翻錯的段落。改：挑出來的每段各問一次，附它所在的大塊。
+ * 每次呼叫後都存進度，中斷後接著做。改的過程中附的都是複查前的譯文，全部改完才一次套用。
+ */
+export async function runReviewText(ctx: Context): Promise<ReviewReport> {
+  const translate = ctx.state.analysis.translate;
+  if (!translate?.completedAt) throw new PipelineError("要先完成：translate-text，才能執行 review-text", "stage-order");
+
+  const byIndex = new Map(translate.lines.map((l) => [l.index, l.text]));
+  // 沿用翻譯時的大塊上限，續跑時大塊邊界才會一樣。譯文跟原文一樣的（分隔符號、圖片）不用看
+  const chunks = planChunks(ctx.items, translate.limits).big.map((big) =>
+    big.items.flatMap(({ index, item }): ReviewLine[] => {
+      const translation = byIndex.get(index);
+      return "paragraph" in item && translation !== undefined && translation.trim() !== item.paragraph.trim()
+        ? [{ index, source: item.paragraph, translation }]
+        : [];
+    }),
+  );
+
+  const progress: ReviewProgress = ctx.state.analysis.review ?? { chunksPicked: 0, picks: [], fixes: [] };
+  ctx.state.analysis = { ...ctx.state.analysis, review: progress };
+
+  let calls = 0;
+
+  for (let index = progress.chunksPicked; index < chunks.length; index++) {
+    const result = await guard("review-text", { index, total: chunks.length }, () =>
+      pickDoubtful(ctx.deps.steps.pick, { lines: chunks[index] as ReviewLine[], ...callFor(ctx, "review-text", index, chunks.length) }),
+    );
+    for (const usage of result?.usage ?? []) addUsage(ctx.usage, usage);
+    calls += result?.usage.length ?? 0;
+    progress.picks.push(...(result?.picks ?? []));
+    progress.chunksPicked = index + 1;
+    await persist(ctx);
+  }
+
+  const total = progress.picks.length;
+  for (let index = progress.fixes.length; index < total; index++) {
+    const pick = progress.picks[index] as ReviewProgress["picks"][number];
+    const lines = chunks.find((c) => c.some((l) => l.index === pick.index)) ?? [];
+    const target = lines.find((l) => l.index === pick.index);
+    if (!target) throw new Error(`複查挑出的第 ${pick.index} 段沒有譯文`);
+    const { usage, ...fix } = await guard("review-text", { index, total }, () =>
+      fixParagraph(ctx.deps.steps.fix, { lines, target, reasons: pick.reasons, ...callFor(ctx, "review-text", index, total) }),
+    );
+    addUsage(ctx.usage, usage);
+    calls++;
+    progress.fixes.push({
+      index: pick.index,
+      before: target.translation,
+      after: fix.text,
+      changed: fix.changed,
+      meaning: fix.meaning,
+      ...(fix.rejected && { rejected: fix.rejected }),
+    });
+    await persist(ctx);
+  }
+
+  // 套用：譯文檔與分析檔裡的譯文一起換
+  const changed = new Map(progress.fixes.filter((f) => f.changed).map((f) => [f.index, f.after]));
+  if (changed.size > 0) {
+    const current = await ctx.deps.novels.getTranslation(ctx.novelId, ctx.chapterId);
+    if (!current) throw new Error(`第 ${ctx.chapterId} 章還沒有譯文檔`);
+    await ctx.deps.novels.saveTranslation(
+      ctx.novelId,
+      ctx.chapterId,
+      current.map((item, i) => (changed.has(i) ? { paragraph: changed.get(i) as string } : item)),
+    );
+  }
+  ctx.state.analysis = {
+    ...ctx.state.analysis,
+    translate: { ...translate, lines: translate.lines.map((l) => ({ index: l.index, text: changed.get(l.index) ?? l.text })) },
+    review: { ...progress, completedAt: new Date().toISOString() },
+  };
+  await persist(ctx);
+
+  return {
+    calls,
+    chunks: chunks.map((lines, chunk) => ({ chunk, picked: progress.picks.filter((p) => lines.some((l) => l.index === p.index)).length })),
+    paragraphs: progress.fixes.map((fix, i) => {
+      const item = ctx.items[fix.index];
+      return { ...fix, source: item && "paragraph" in item ? item.paragraph : "", reasons: progress.picks[i]?.reasons ?? [] };
+    }),
+  };
 }
 
 // ---------- 翻譯標題（一章一次） ----------
@@ -535,6 +642,7 @@ async function runTranslateTitle(ctx: Context): Promise<TranslateTitleReport> {
   if (!analysis.pov || !progress?.completedAt) {
     throw new PipelineError("要先完成：translate-text，才能執行 translate-title", "stage-order");
   }
+  if (!analysis.review?.completedAt) throw new PipelineError("要先完成：review-text，才能執行 translate-title", "stage-order");
 
   const previous = await previousTitles(ctx.deps, ctx.novelId, ctx.previousId);
   const titles = ctx.items.flatMap((item, index) => ("title" in item ? [{ index, text: item.title }] : []));
@@ -634,6 +742,7 @@ async function executeStage(ctx: Context, stage: TranslationStage, report: Trans
   let result: unknown;
   if (stage === "pov") result = report.pov = await runPov(ctx);
   else if (stage === "translate-text") result = report.translateText = await runTranslateText(ctx);
+  else if (stage === "review-text") result = report.reviewText = await runReviewText(ctx);
   else result = report.translateTitle = await runTranslateTitle(ctx);
   await ctx.deps.reports?.save(ctx.novelId, ctx.chapterId, {
     stage,
@@ -676,10 +785,11 @@ export interface RunTranslationStageArgs extends TranslationArgs {
 
 /**
  * 單獨跑一個翻譯階段。
- * - 這一章的詞表流程要先完成；translate-text 要先完成 pov；translate-title 要先完成 translate-text，
+ * - 這一章的詞表流程要先完成；translate-text 要先完成 pov；review-text 要先完成 translate-text；translate-title 要先完成 review-text，
  *   而且前一章的標題要已經翻譯。
  * - 已完成的要明確指定 rerun，且之後的階段不能有進度（要先重設）。
  * - translate-text 沒完成時再執行，就是從斷掉的小塊繼續；完成後重跑會從頭翻。
+ * - review-text 沒完成時再執行，就是接著挑、接著改；完成後重跑是拿現在的譯文再複查一次。
  */
 export async function runTranslationStage(
   deps: TranslationDeps,
@@ -692,8 +802,11 @@ export async function runTranslationStage(
   if (stage === "translate-text" && !isTranslationStageDone(opened.analysis, "pov")) {
     throw new PipelineError("要先完成：pov，才能執行 translate-text", "stage-order");
   }
-  if (stage === "translate-title" && !isTranslationStageDone(opened.analysis, "translate-text")) {
-    throw new PipelineError("要先完成：translate-text，才能執行 translate-title", "stage-order");
+  if (stage === "review-text" && !isTranslationStageDone(opened.analysis, "translate-text")) {
+    throw new PipelineError("要先完成：translate-text，才能執行 review-text", "stage-order");
+  }
+  if (stage === "translate-title" && !isTranslationStageDone(opened.analysis, "review-text")) {
+    throw new PipelineError("要先完成：review-text，才能執行 translate-title", "stage-order");
   }
   if (isTranslationStageDone(opened.analysis, stage)) {
     if (!args.rerun) {
@@ -702,8 +815,11 @@ export async function runTranslationStage(
     if (stage === "pov" && opened.analysis?.translate) {
       throw new PipelineError("translate-text 已經有進度；要先重設它，才能重跑 pov", "later-stages-done");
     }
-    if (stage === "translate-text" && opened.analysis?.title) {
-      throw new PipelineError("translate-title 已經完成；要先重設它，才能重跑 translate-text", "later-stages-done");
+    if (stage === "translate-text" && opened.analysis?.review) {
+      throw new PipelineError("review-text 已經有進度；要先重設它，才能重跑 translate-text", "later-stages-done");
+    }
+    if ((stage === "translate-text" || stage === "review-text") && opened.analysis?.title) {
+      throw new PipelineError(`translate-title 已經完成；要先重設它，才能重跑 ${stage}`, "later-stages-done");
     }
   }
   if (stage === "translate-title") await previousTitles(deps, args.novelId, opened.previousId);
@@ -712,6 +828,11 @@ export async function runTranslationStage(
   if (stage === "translate-text" && isTranslationStageDone(opened.analysis, stage)) {
     // 完成後重跑：從頭翻
     const { translate: _old, ...rest } = ctx.state.analysis;
+    ctx.state.analysis = rest;
+  }
+  if (stage === "review-text" && isTranslationStageDone(opened.analysis, stage)) {
+    // 完成後重跑：拿現在的譯文重新挑
+    const { review: _old, ...rest } = ctx.state.analysis;
     ctx.state.analysis = rest;
   }
   const report: TranslationReport = {
@@ -725,7 +846,8 @@ export async function runTranslationStage(
 }
 
 /**
- * 重設：這個階段和之後的階段一起清掉。pov 刪除整個分析檔；translate-text 清翻譯進度與標題翻譯；
+ * 重設：這個階段和之後的階段一起清掉。pov 刪除整個分析檔；translate-text 清翻譯進度、複查與標題翻譯；
+ * review-text 清複查紀錄與標題翻譯（已經改過的譯文留著）；
  * translate-title 只清標題翻譯。已寫出的譯文檔不刪除，下次完成時覆蓋。
  */
 export async function resetTranslationStage(
@@ -738,8 +860,12 @@ export async function resetTranslationStage(
     await deps.analyses.remove(args.novelId, args.chapterId);
     return { stages: [] };
   }
-  const { translate, title: _title, ...rest } = analysis;
-  const next = args.stage === "translate-title" && translate ? { ...rest, translate } : rest;
+  const { translate, review, title: _title, ...rest } = analysis;
+  const next = {
+    ...rest,
+    ...(args.stage !== "translate-text" && translate && { translate }),
+    ...(args.stage === "translate-title" && review && { review }),
+  };
   await deps.analyses.save(args.novelId, next);
   return { stages: completedTranslationStages(next) };
 }

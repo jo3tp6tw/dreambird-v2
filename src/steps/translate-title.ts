@@ -54,7 +54,7 @@ export function buildTranslateTitleMessage(input: TranslateTitleInput, selected:
 
   if (input.previousTitles.length > 0) {
     sections.push(
-      `【前一章的標題】\n${input.previousTitles.map((t) => `原文：${t.source}\n譯文：${t.translation}`).join("\n\n")}`,
+      `【前一章的标题】\n${input.previousTitles.map((t) => `原文：${t.source}\n译文：${t.translation}`).join("\n\n")}`,
     );
   }
 
@@ -66,13 +66,13 @@ export function buildTranslateTitleMessage(input: TranslateTitleInput, selected:
   if (selected.length > 0) {
     const body = selected.map((s) => {
       const p = input.paragraphs[s.position] as BilingualLine;
-      const mark = s.containsQuery ? "（這段內文出現和標題相同的句子，標題的譯法要和這裡一致）\n" : "";
-      return `${mark}原文：${p.source}\n譯文：${p.translation}`;
+      const mark = s.containsQuery ? "（这段内文出现和标题相同的句子，标题的译法要和这里一致）\n" : "";
+      return `${mark}原文：${p.source}\n译文：${p.translation}`;
     });
-    sections.push(`【相關內文（已翻譯）】\n${body.join("\n\n")}`);
+    sections.push(`【相关内文（已翻译）】\n${body.join("\n\n")}`);
   }
 
-  sections.push(`【要翻譯的標題】\n${input.titles.map((t) => `[${t.index}] ${t.text}`).join("\n")}`);
+  sections.push(`【要翻译的标题】\n${input.titles.map((t) => `[${t.index}] ${t.text}`).join("\n")}`);
   return sections.join("\n\n");
 }
 
@@ -152,10 +152,10 @@ export function buildTitleBatchMessage(
 ): string {
   const numbered = numberTitles(chapters);
   const sections: string[] = [
-    "【說明】\n這次一起翻連續幾章的標題。標題前面的方括號是這批的編號，回答時 index 用這個編號。同一系列的標題（例如只差編號 (1)、(2)）格式和用字要一致。",
+    "【说明】\n这次一起翻连续几章的标题。标题前面的方括号是这批的编号，回答时 index 用这个编号。同一系列的标题（例如只差编号 (1)、(2)）格式和用字要一致。",
   ];
   if (previousTitles.length > 0) {
-    sections.push(`【前一章的標題】\n${previousTitles.map((t) => `原文：${t.source}\n譯文：${t.translation}`).join("\n\n")}`);
+    sections.push(`【前一章的标题】\n${previousTitles.map((t) => `原文：${t.source}\n译文：${t.translation}`).join("\n\n")}`);
   }
   const text = chapters
     .flatMap((c, i) => [...c.titles.map((t) => t.text), ...(selected[i] ?? []).map((s) => (c.paragraphs[s.position] as BilingualLine).source)])
@@ -167,11 +167,11 @@ export function buildTitleBatchMessage(
     const parts = [`【第 ${chapter.chapterId} 章】`];
     const related = (selected[i] ?? []).map((s) => {
       const p = chapter.paragraphs[s.position] as BilingualLine;
-      const mark = s.containsQuery ? "（這段內文出現和標題相同的句子，標題的譯法要和這裡一致）\n" : "";
-      return `${mark}原文：${p.source}\n譯文：${p.translation}`;
+      const mark = s.containsQuery ? "（这段内文出现和标题相同的句子，标题的译法要和这里一致）\n" : "";
+      return `${mark}原文：${p.source}\n译文：${p.translation}`;
     });
-    if (related.length > 0) parts.push(`相關內文（已翻譯）：\n${related.join("\n\n")}`);
-    parts.push(`要翻譯的標題：\n${titles.map((t) => `[${t.n}] ${t.text}`).join("\n")}`);
+    if (related.length > 0) parts.push(`相关内文（已翻译）：\n${related.join("\n\n")}`);
+    parts.push(`要翻译的标题：\n${titles.map((t) => `[${t.n}] ${t.text}`).join("\n")}`);
     sections.push(parts.join("\n"));
   }
   return sections.join("\n\n");

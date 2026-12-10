@@ -12,7 +12,7 @@ const glossary: Glossary = {
 const input = {
   glossary,
   titles: [{ index: 0, text: "다라 마바" }],
-  previousTitles: [{ index: 0, source: "이전 제목", translation: "前一章標題" }],
+  previousTitles: [{ index: 0, source: "이전 제목", translation: "前一章标题" }],
   paragraphs: [
     { index: 1, source: "상관없는 문장.", translation: "無關。" },
     { index: 2, source: "가나는 마바를 봤다.", translation: "甲乙看了丙。" },
@@ -30,17 +30,17 @@ describe("標題：輸入", () => {
 
   it("附前一章標題雙語、命中的詞、相關內文雙語、要翻譯的標題", () => {
     const message = buildTranslateTitleMessage(input, selectParagraphs(input));
-    expect(message).toContain("【前一章的標題】\n原文：이전 제목\n譯文：前一章標題");
-    expect(message).toContain("【詞表】\n術語：가나→甲乙"); // 命中範圍包含相關內文
-    expect(message).toContain("（這段內文出現和標題相同的句子，標題的譯法要和這裡一致）\n原文：그것이 다라 마바였다.\n譯文：那就是丁丙。");
+    expect(message).toContain("【前一章的标题】\n原文：이전 제목\n译文：前一章标题");
+    expect(message).toContain("【词表】\n术语：가나→甲乙"); // 命中範圍包含相關內文
+    expect(message).toContain("（这段内文出现和标题相同的句子，标题的译法要和这里一致）\n原文：그것이 다라 마바였다.\n译文：那就是丁丙。");
     expect(message).not.toContain("상관없는");
-    expect(message).toContain("【要翻譯的標題】\n[0] 다라 마바");
+    expect(message).toContain("【要翻译的标题】\n[0] 다라 마바");
   });
 
   it("沒有相關內文、沒有前一章時，那兩段不出現", () => {
     const message = buildTranslateTitleMessage({ ...input, previousTitles: [], paragraphs: [input.paragraphs[0] as (typeof input.paragraphs)[0]] }, []);
-    expect(message).not.toContain("【前一章的標題】");
-    expect(message).not.toContain("【相關內文");
+    expect(message).not.toContain("【前一章的标题】");
+    expect(message).not.toContain("【相关内文");
   });
 });
 

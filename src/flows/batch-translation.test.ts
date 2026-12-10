@@ -77,7 +77,7 @@ function fakeMemory() {
 
 /** 假譯者：有「형」就譯成 大哥；第 2 段故意譯成 哥哥（跟前文不一致）。 */
 function translateAnswer(input: LlmInput): unknown {
-  const body = section(input.messages[0]?.content ?? "", "【要翻譯的文本】\n");
+  const body = section(input.messages[0]?.content ?? "", "【要翻译的文本】\n");
   const lines = [...body.matchAll(/^\[(\d+)\] (.*)$/gm)].map((m) => {
     const brother = (m[2] ?? "").includes("형") ? (m[1] === "2" ? "哥哥" : "大哥") : "";
     return { index: Number(m[1]), text: `譯${m[1]}${brother}` };
@@ -88,8 +88,8 @@ function translateAnswer(input: LlmInput): unknown {
 /** 假校對：這一段的譯文有「哥哥」而前文有「大哥」，就回報。 */
 function checkAnswer(input: LlmInput): unknown {
   const user = input.messages[0]?.content ?? "";
-  const current = section(user, "【這一段】\n");
-  const wordsSection = section(user, "【要檢查的詞，以及它在前文出現過的段落】\n");
+  const current = section(user, "【这一段】\n");
+  const wordsSection = section(user, "【要检查的词，以及它在前文出现过的段落】\n");
   const m = /■ \[(\d+)\] 형/.exec(wordsSection);
   const flagged = current.includes("哥哥") && wordsSection.includes("大哥") && m !== null;
   return { issues: flagged ? [{ id: Number(m[1]), current: "哥哥", previous: "大哥", reason: "同一個人" }] : [] };
@@ -98,7 +98,7 @@ function checkAnswer(input: LlmInput): unknown {
 /** 假記錄：譯文有「大哥」就記大哥，有「哥哥」就記哥哥。 */
 function recordAnswer(input: LlmInput): unknown {
   const body = section(input.messages[0]?.content ?? "", "【段落】\n");
-  const items = [...body.matchAll(/^\[(\d+)\]\n原文：.*\n譯文：(.*)$/gm)].map((m) => ({
+  const items = [...body.matchAll(/^\[(\d+)\]\n原文：.*\n译文：(.*)$/gm)].map((m) => ({
     id: Number(m[1]),
     renderings: ["大哥", "哥哥"].filter((r) => (m[2] ?? "").includes(r)),
     sense: "哥哥",
@@ -116,7 +116,7 @@ function decideAnswer(input: LlmInput): unknown {
 }
 
 function reviseAnswer(input: LlmInput): unknown {
-  const translation = section(input.messages[0]?.content ?? "", "【現在的譯文】\n");
+  const translation = section(input.messages[0]?.content ?? "", "【现在的译文】\n");
   return { text: translation.replace("哥哥", "大哥") };
 }
 
@@ -135,7 +135,7 @@ function setup(options: { withMemory?: boolean; override?: (input: LlmInput) => 
     if (step === "revise-text") return reviseAnswer(input);
     if (step === "translate-title") {
       const content = input.messages[0]?.content ?? "";
-      const body = content.includes("【要翻譯的標題】") ? section(content, "【要翻譯的標題】\n") : content;
+      const body = content.includes("【要翻译的标题】") ? section(content, "【要翻译的标题】\n") : content;
       return { titles: [...body.matchAll(/^\[(\d+)\] /gm)].map((m) => ({ index: Number(m[1]), text: `題${m[1]}` })) };
     }
     return scriptedHandler(input);
@@ -148,7 +148,7 @@ function setup(options: { withMemory?: boolean; override?: (input: LlmInput) => 
     novels,
     glossaries,
     analyses,
-    steps: { pov: step, translateText: step, translateTitle: step, check: step, revise: step, record: step, decide: step, judge: step },
+    steps: { pov: step, translateText: step, pick: step, fix: step, translateTitle: step, check: step, revise: step, record: step, decide: step, judge: step },
     limits: LIMITS,
     ...(options.withMemory !== false && { memory: fake.memory }),
   };
@@ -175,7 +175,7 @@ describe("多章翻譯流程", () => {
     await glossaryStage("c1");
     await glossaryStage("c2");
     const report = await processTranslationBatch(deps, range);
-    expect(report.ran).toEqual(["pov", "translate-text", "translate-title"]);
+    expect(report.ran).toEqual(["pov", "translate-text", "review-text", "translate-title"]);
 
     // 前文記憶：範圍內的原文一次登記；查詢範圍設在最後一段之後，找出每個詞出現的所有段落
     expect(remembered).toHaveLength(1);
@@ -185,12 +185,12 @@ describe("多章翻譯流程", () => {
     // 「형님」出現在 4 段：一次記錄；大哥×3、哥哥×1 → 初步判斷標出、統一成大哥；哥哥那一段逐段判斷後修改
     const recordCalls = calls("record-renderings");
     expect(recordCalls).toHaveLength(1);
-    expect(recordCalls[0]?.messages[0]?.content).toContain("譯文：譯2哥哥");
+    expect(recordCalls[0]?.messages[0]?.content).toContain("译文：譯2哥哥");
     expect(calls("decide-renderings")).toHaveLength(1);
     const judge = calls("judge-rendering");
     expect(judge).toHaveLength(1);
-    expect(judge[0]?.messages[0]?.content).toContain("【這一段】\n原文：형님은 대답하지 않았다.\n譯文：譯2哥哥");
-    expect(judge[0]?.messages[0]?.content).toContain("【統一用詞】「大哥」");
+    expect(judge[0]?.messages[0]?.content).toContain("【这一段】\n原文：형님은 대답하지 않았다.\n译文：譯2哥哥");
+    expect(judge[0]?.messages[0]?.content).toContain("【统一用词】「大哥」");
     expect(calls("revise-text")).toHaveLength(1);
     expect(calls("check-consistency")).toHaveLength(0);
 
@@ -201,7 +201,7 @@ describe("多章翻譯流程", () => {
     expect(report.reports[0]?.translateText?.chunks[1]?.checked?.[0]?.revision).toMatchObject({ after: "譯2大哥", changed: true });
 
     // 初譯的前文用的是初譯（第 3 個小塊的前文有「譯2哥哥」）
-    const third = calls("translate-text").find((c) => (c.messages[0]?.content ?? "").includes("【要翻譯的文本】\n[4]"));
+    const third = calls("translate-text").find((c) => (c.messages[0]?.content ?? "").includes("【要翻译的文本】\n[4]"));
     expect(third?.messages[0]?.content).toContain("譯2哥哥");
 
     // 標題：兩章一次翻，各自寫回
@@ -224,7 +224,7 @@ describe("多章翻譯流程", () => {
     const report = await processTranslationBatch({ ...deps, memory: { ...memory, lookup } }, range);
     const recordCalls = calls("record-renderings");
     expect(recordCalls).toHaveLength(1);
-    expect(recordCalls[0]?.messages[0]?.content).toContain("【要記錄的詞】\n형님");
+    expect(recordCalls[0]?.messages[0]?.content).toContain("【要记录的词】\n형님");
     expect(report.stages.find((s) => s.stage === "translate-text")?.consistency).toMatchObject({ words: 1, occurrences: 4 });
   });
 
@@ -274,7 +274,7 @@ describe("多章翻譯流程", () => {
 
     failCheck = false;
     const report = await processTranslationBatch(deps, range);
-    expect(report.ran).toEqual(["translate-text", "translate-title"]);
+    expect(report.ran).toEqual(["translate-text", "review-text", "translate-title"]);
     expect(calls("translate-text").length).toBe(drafted);
     expect(report.reusedCalls).toBeGreaterThan(0);
   });
@@ -292,7 +292,7 @@ describe("多章翻譯流程", () => {
     const report = await processTranslationBatch(withMemory, { ...range, recheck: true });
     expect(report.ran).toEqual(["translate-text"]);
     expect(calls("translate-text")).toHaveLength(drafted); // 沒有重翻
-    expect(calls("translate-title")).toHaveLength(titled); // 標題不動
+    expect(calls("translate-title")).toHaveLength(titled); // 标题不動
     expect(lookups.map((l) => l.before)).toEqual([[2, 0]]);
 
     expect((await novels.getTranslation("novel-t", "c1"))?.[2]).toEqual({ paragraph: "譯2大哥" });

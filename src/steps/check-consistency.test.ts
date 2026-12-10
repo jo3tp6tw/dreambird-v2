@@ -21,8 +21,8 @@ const input: CheckInput = {
 describe("檢查：輸入", () => {
   it("這一段的原文與譯文，每個詞底下列出前文的原文與當時的譯文；不附相似度和段落代碼", () => {
     const message = buildCheckMessage(input);
-    expect(message).toContain("【這一段】\n原文：레벨이 올랐다. 포인트를 받았다.\n譯文：級別提升了。拿到了積分。");
-    expect(message).toContain("■ [1] 레벨\n  - 原文：레벨, 그리고 경험치.\n    譯文：等級，以及經驗值。\n  - 原文：레벨 디자인.\n    譯文：關卡設計。");
+    expect(message).toContain("【这一段】\n原文：레벨이 올랐다. 포인트를 받았다.\n译文：級別提升了。拿到了積分。");
+    expect(message).toContain("■ [1] 레벨\n  - 原文：레벨, 그리고 경험치.\n    译文：等級，以及經驗值。\n  - 原文：레벨 디자인.\n    译文：關卡設計。");
     expect(message).toContain("■ [2] 포인트\n  - 原文：남은 포인트는 196이다.");
     expect(message).not.toContain("0.93");
     expect(message).not.toContain("c1#4");
@@ -105,8 +105,8 @@ describe("修改", () => {
   it("訊息：原文、現在的譯文、每個要改的詞（前文的說法與這一段的說法）", () => {
     const message = buildReviseMessage(revise);
     expect(message).toContain("【原文】\n레벨이 올랐다. 포인트를 받았다.");
-    expect(message).toContain("【現在的譯文】\n級別提升了。拿到了積分。");
-    expect(message).toContain("- 레벨：前文用「等級」，這一段用了「級別」。請改成「等級」。");
+    expect(message).toContain("【现在的译文】\n級別提升了。拿到了積分。");
+    expect(message).toContain("- 레벨：前文用「等級」，这一段用了「級別」。请改成「等級」。");
   });
 
   it("至少有一個詞真的改成前文的說法才採用；沒改到的列出來", () => {

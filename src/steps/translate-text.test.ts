@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { IndexedItem } from "../core/chunk";
 import { type Glossary, emptyGlossary } from "../core/glossary";
+import { LlmError } from "../ports/llm";
+import { type SelectArgs, type Verifier, VerifierError } from "../ports/verifier";
 import { createFakeModel } from "../testing/fake-model";
 import {
   MisalignedOutputError,
@@ -79,16 +81,16 @@ describe("翻譯：輸入", () => {
       following: ["뒤 문장 하나", "뒤 문장 둘"],
     });
     // 叫法反查目前的角色：백나현 還沒有譯名，性別來自角色
-    expect(message).toContain("[4]～[5]：第一人稱，「我」是 백나현（尚無譯名，性別：女（推測））");
-    expect(message).toContain("[6]～[6]：第三人稱，沒有固定跟著某個角色");
-    expect(message).toContain("人名：나현이→娜賢（性別：女（推測））");
-    expect(message).toContain("術語：상태창→狀態視窗");
-    expect(message).toContain("【前文（已翻譯，只供參考，不要輸出）】\n原文：앞 문장\n譯文：前一句");
-    expect(message).toContain("【後文（還沒翻譯，只供參考，不要翻譯、不要輸出）】\n뒤 문장 하나\n\n뒤 문장 둘");
+    expect(message).toContain("[4]～[5]：第一人称，「我」是 백나현（尚无译名，性别：女（推测））");
+    expect(message).toContain("[6]～[6]：第三人称，没有固定跟着某个角色");
+    expect(message).toContain("人名：나현이→娜賢（性别：女（推测））");
+    expect(message).toContain("术语：상태창→狀態視窗");
+    expect(message).toContain("【前文（已翻译，只供参考，不要输出）】\n原文：앞 문장\n译文：前一句");
+    expect(message).toContain("【后文（还没翻译，只供参考，不要翻译、不要输出）】\n뒤 문장 하나\n\n뒤 문장 둘");
     expect(message).toContain("[4] 나현이는 형을 불렀다.");
     expect(message).not.toContain("***");
     expect(message).not.toContain("本章");
-    expect(message.indexOf("【後文")).toBeLessThan(message.indexOf("【要翻譯的文本】"));
+    expect(message.indexOf("【后文")).toBeLessThan(message.indexOf("【要翻译的文本】"));
     expect(message.endsWith("[6] 상태창이 열렸다. 칼을 들었다.")).toBe(true);
   });
 
@@ -96,7 +98,7 @@ describe("翻譯：輸入", () => {
     const g: Glossary = { ...glossary, terms: [...glossary.terms, { source: "뒤", translation: "後", firstChapter: "c1" }] };
     const message = buildTranslateTextMessage({ glossary: g, entries, pov: [], previous: [], following: [] });
     expect(message).not.toContain("【前文");
-    expect(message).not.toContain("【後文");
+    expect(message).not.toContain("【后文");
     expect(message).not.toContain("뒤→後");
   });
 });
@@ -208,5 +210,80 @@ describe("翻譯：呼叫", () => {
     const result = await translateTextChunk({ model, systemPrompt: "S" }, { ...input, entries: [{ index: 5, item: { skip: 1 } }] });
     expect(result).toBeUndefined();
     expect(model.calls).toHaveLength(0);
+  });
+});
+
+describe("翻譯：翻多份再挑", () => {
+  const input = { glossary, entries, pov: [], previous: [] };
+  const good = (text: string) => JSON.stringify({ lines: [{ index: 4, text }, { index: 6, text: "狀態視窗打開了。" }] });
+  const misaligned = JSON.stringify({ lines: [] });
+
+  function setup(replies: Parameters<typeof createFakeModel>[0], answer: { index: number } | Error = { index: 1 }) {
+    const asked: SelectArgs[] = [];
+    const model = createFakeModel(replies);
+    const verifier: Verifier = {
+      async select(args) {
+        asked.push(args);
+        if (answer instanceof Error) throw answer;
+        return { index: answer.index, scores: args.candidates.map((_, i) => (i === answer.index ? 0.9 : 0.1)) };
+      },
+    };
+    return { asked, model, deps: { model, systemPrompt: "S", bestOf: { verifier, criterion: "標準" } } };
+  }
+
+  it("翻三份，採用 verifier 選的；verifier 看得到原文、參考資料與標準", async () => {
+    const { asked, model, deps } = setup([good("甲"), good("乙"), good("丙")]);
+    const result = await translateTextChunk(deps, input);
+    expect(model.calls).toHaveLength(3);
+    expect(result?.lines[0]?.text).toBe("乙");
+    expect(result?.usage.inputTokens).toBe(3);
+    expect(result?.selection).toEqual({ candidates: 3, rejected: [], verdict: { index: 1, scores: [0.1, 0.9, 0.1] } });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.candidates[0]).toBe("[4] 甲\n[6] 狀態視窗打開了。");
+    expect(asked[0]?.problem).toContain("[4] 나현이는 형을 불렀다.");
+    expect(asked[0]?.problem).toContain("术语：상태창→狀態視窗");
+    expect(Object.values(asked[0]?.criteria ?? {})).toEqual(["標準"]);
+  });
+
+  it("不合格的先淘汰（段落不對、格式不對），編號對應剩下的候選", async () => {
+    const { asked, deps } = setup([misaligned, good("乙"), good("丙")]);
+    const result = await translateTextChunk(deps, input);
+    expect(asked[0]?.candidates).toHaveLength(2);
+    expect(result?.lines[0]?.text).toBe("丙");
+    expect(result?.selection?.rejected).toHaveLength(1);
+
+    const broken = setup([new LlmError("不是 JSON", "schema_validation", "fake"), good("乙"), good("丙")]);
+    expect((await translateTextChunk(broken.deps, input))?.lines[0]?.text).toBe("丙");
+  });
+
+  it("只剩一份或內容都一樣時不呼叫 verifier", async () => {
+    const one = setup([misaligned, good("乙"), misaligned]);
+    expect((await translateTextChunk(one.deps, input))?.lines[0]?.text).toBe("乙");
+    expect(one.asked).toHaveLength(0);
+
+    const same = setup([good("甲")]);
+    const result = await translateTextChunk(same.deps, input);
+    expect(same.asked).toHaveLength(0);
+    expect(result?.selection).toEqual({ candidates: 1, rejected: [] });
+  });
+
+  it("整輪不合格就再來一輪，還是不行才失敗", async () => {
+    const second = setup([misaligned, misaligned, misaligned, good("甲"), good("乙"), good("丙")]);
+    const result = await translateTextChunk(second.deps, input);
+    expect(result?.retries).toBe(1);
+    expect(result?.lines[0]?.text).toBe("乙");
+
+    const never = setup([misaligned]);
+    await expect(translateTextChunk(never.deps, input)).rejects.toThrow(MisalignedOutputError);
+    expect(never.model.calls).toHaveLength(6);
+  });
+
+  it("verifier 或連線出錯就失敗，不會自己選一份", async () => {
+    const { deps } = setup([good("甲"), good("乙")], new VerifierError("壞了", "failed"));
+    await expect(translateTextChunk(deps, input)).rejects.toThrow("壞了");
+
+    const offline = setup([good("甲"), new LlmError("斷線", "network", "fake")]);
+    await expect(translateTextChunk(offline.deps, input)).rejects.toThrow("斷線");
+    expect(offline.model.calls).toHaveLength(2);
   });
 });

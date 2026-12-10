@@ -21,7 +21,7 @@ export function extractBody(items: readonly ChapterItem[]): string {
   return textLines(items)
     .map((line) => {
       const item = items[line.index] as ChapterItem;
-      return "title" in item ? `[標題] ${line.text}` : line.text;
+      return "title" in item ? `[标题] ${line.text}` : line.text;
     })
     .join("\n\n");
 }
@@ -31,7 +31,7 @@ export function buildExtractNamesMessage(glossary: Glossary, items: readonly Cha
   const hits = findHits(glossary, itemsText(items));
   const sections: string[] = [];
   const known = hits.characters.flatMap((h) => h.presentForms);
-  if (known.length > 0) sections.push(`【已收錄的人名（不要重複輸出）】\n${known.join("、")}`);
+  if (known.length > 0) sections.push(`【已收录的人名（不要重复输出）】\n${known.join("、")}`);
   sections.push(`【文本】\n${extractBody(items)}`);
   return sections.join("\n\n");
 }

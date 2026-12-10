@@ -38,9 +38,9 @@ export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
   }
 
   if (step === "classify-characters") {
-    const list = user.slice(0, user.indexOf("【參考文本】"));
+    const list = user.slice(0, user.indexOf("【参考文本】"));
     const ids = [...list.matchAll(/\[(p\d+)\]/g)].map((m) => m[1] as string);
-    const hasMatch = lineWith(sectionAfter(user, "【參考文本】"), "백나현");
+    const hasMatch = lineWith(sectionAfter(user, "【参考文本】"), "백나현");
     return ids.length >= 2 && hasMatch ? { same: [{ ids }] } : { same: [] };
   }
 
@@ -65,6 +65,7 @@ export function scriptedAnswer(step: StepName, input: LlmInput): unknown {
 
 /** 依 meta.step 分派的 handler，給 createHandlerModel 用。 */
 export function scriptedHandler(input: LlmInput): unknown {
+  if (input.meta?.step === "pick-doubtful") return { recheck: [] }; // 複查預設什麼都不挑
   return scriptedAnswer(input.meta?.step as StepName, input);
 }
 

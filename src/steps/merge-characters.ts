@@ -43,15 +43,15 @@ export function buildMergeMessage(
     .map(({ character, presentForms }) => {
       const forms = character.forms.map((f) => f.source).join("、");
       const here = presentForms.join("、");
-      const gender = character.gender === "unknown" ? "不明" : character.gender === "male" ? "男（推測）" : "女（推測）";
-      return `[${character.id}] 叫法：${forms}｜這段出現：${here}｜目前性別：${gender}`;
+      const gender = character.gender === "unknown" ? "不明" : character.gender === "male" ? "男（推测）" : "女（推测）";
+      return `[${character.id}] 叫法：${forms}｜这段出现：${here}｜目前性别：${gender}`;
     })
     .join("\n");
   const body = textLines(items).map((line) => {
     const item = items[line.index] as ChapterItem;
-    return "title" in item ? `[標題] ${line.text}` : line.text;
+    return "title" in item ? `[标题] ${line.text}` : line.text;
   });
-  return `【這段文本裡出現的角色】\n${list}\n\n【文本】\n${body.join("\n\n")}`;
+  return `【这段文本里出现的角色】\n${list}\n\n【文本】\n${body.join("\n\n")}`;
 }
 
 export function verifyMerge(

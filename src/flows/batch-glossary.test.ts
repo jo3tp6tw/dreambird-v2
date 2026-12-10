@@ -228,8 +228,8 @@ describe("多章詞表流程（階段一到四）", () => {
     const message = names[0]?.messages[0]?.content ?? "";
     expect(message).toContain("나현이（人名）");
     expect(message).toContain("백나현（人名）");
-    expect(message).toContain("同一角色、這次一起翻的叫法");
-    expect(message).toContain("作品各處出現的段落");
+    expect(message).toContain("同一角色、这次一起翻的叫法");
+    expect(message).toContain("作品各处出现的段落");
     expect(message).toContain("（第 c2 章）");
     expect(calls("translate-terms")).toHaveLength(1);
 
@@ -261,9 +261,9 @@ describe("多章詞表流程（階段一到四）", () => {
     expect(g.characters.flatMap((c) => c.forms.map((f) => f.source))).toEqual(["나현이"]);
     expect(g.characters[0]?.forms[0]?.translation).toBe("娜賢");
     expect(g.terms.map((t) => t.source).sort()).toEqual(["백나현", "상태창"]);
-    expect(g.terms.find((t) => t.source === "백나현")?.translation).toBe("白娜賢"); // 術語階段翻的
+    expect(g.terms.find((t) => t.source === "백나현")?.translation).toBe("白娜賢"); // 术语階段翻的
     const termCall = calls("translate-terms")[0]?.messages[0]?.content ?? "";
-    expect(termCall).toContain("백나현（術語）");
+    expect(termCall).toContain("백나현（术语）");
   });
 
   it("先跑到階段四，之後再用多章模式接著跑五、六", async () => {

@@ -19,8 +19,9 @@ import {
   judgeRendering,
   recordRenderings,
 } from "../steps/consistency";
+import { PICK_ROUNDS } from "../steps/review-text";
 import { reviseParagraph } from "../steps/revise-text";
-import { type TranslateTextResult, contextAfter, contextBefore, translateTextChunk } from "../steps/translate-text";
+import { TRANSLATE_CANDIDATES, type TranslateTextResult, contextAfter, contextBefore, translateTextChunk } from "../steps/translate-text";
 import { type BilingualLine, translateTitleBatch } from "../steps/translate-title";
 import {
   type BatchStageRecord,
@@ -36,6 +37,7 @@ import {
   type Context,
   type ParagraphCheck,
   type PovReport,
+  type ReviewReport,
   type TranslateTextReport,
   type TranslateTitleReport,
   type TranslationDeps,
@@ -51,16 +53,18 @@ import {
   persist,
   previousTitles,
   runPov,
+  runReviewText,
   sourceParagraphs,
   toTranslatedItem,
   translateLimitsOf,
 } from "./translate-chapter";
 
-// 多章翻譯流程（文檔 05 §8）：一段連續章節一起跑翻譯的三個階段。
+// 多章翻譯流程（文檔 05 §8）：一段連續章節一起跑翻譯的各階段。
 // - 視角：各章同時跑，章內大塊依序。
 // - 正文：先翻初譯（各章同時跑，章內小塊依序，前文用這章前面小塊的初譯）；
 //   全部初譯完成後才檢查用詞，以「詞」為單位看整個範圍（見 runConsistency），各步驟內全部同時送出。
 //   沒有前文記憶（或請求指定不檢查）時跳過檢查，直接採用初譯。
+// - 複查：各章同時跑，章內依序（挑完才逐段改），進度存在各章的分析檔。
 // - 標題：每次 5 章一起翻（每章附最多 3 段相關內文），批與批之間依序。
 // 前文記憶只存原文；用詞檢查用它找出「範圍內原文出現某個詞的所有段落」。
 
@@ -217,6 +221,24 @@ export async function processTranslationBatch(
         (reports[contexts.indexOf(ctx)] as TranslationReport).translateText = text;
         await saveReport(ctx, stage, text);
       }
+    } else if (stage === "review-text") {
+      const results = await mapLimit(pending, concurrency, async (ctx) => {
+        phase.inFlight++;
+        phase.peakInFlight = Math.max(phase.peakInFlight, phase.inFlight);
+        try {
+          return await runReviewText(ctx);
+        } finally {
+          phase.inFlight--;
+        }
+      });
+      for (const [i, ctx] of pending.entries()) {
+        const review = results[i] as ReviewReport;
+        units += review.chunks.length * PICK_ROUNDS + review.paragraphs.length;
+        phase.modelCalls += review.calls;
+        (reports[contexts.indexOf(ctx)] as TranslationReport).reviewText = review;
+        await saveReport(ctx, stage, review);
+      }
+      phase.callsDoneAt = Date.now();
     } else {
       const outcome = await runTitlePhase(deps, pending);
       phase = outcome.phase;
@@ -302,7 +324,8 @@ async function runTextPhase(
     recheck ? undefined : await deps.checkpoints?.open(
       novelId,
       "translate-text-draft",
-      hash({ glossary: pending[0]?.glossary, chapters: drafts.map((d) => ({ id: d.ctx.chapterId, items: d.ctx.items, pov: d.ctx.state.analysis.pov, chunks: d.chunks.length })) }),
+      // 開關 verifier 後不沿用另一種方式翻的初譯
+      hash({ ...(deps.steps.translateText.bestOf && { bestOf: TRANSLATE_CANDIDATES }), glossary: pending[0]?.glossary, chapters: drafts.map((d) => ({ id: d.ctx.chapterId, items: d.ctx.items, pov: d.ctx.state.analysis.pov, chunks: d.chunks.length })) }),
     ),
   );
   await mapLimit(recheck ? [] : drafts, concurrency, async (draft) => {
@@ -396,6 +419,7 @@ async function runTextPhase(
           context: draft.context[chunk] ?? { before: 0, after: 0 },
           inconsistencies: result.inconsistencies,
           retries: result.retries,
+          ...(result.selection && { selection: result.selection }),
           ...(checkEnabled && { checked }),
         };
       }),

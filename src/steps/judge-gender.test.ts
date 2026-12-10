@@ -27,9 +27,9 @@ describe("合併當下的性別衝突", () => {
 
   it("訊息只有各邊的性別與叫法，加上這次合併的原文依據", () => {
     const message = buildGenderMessage([man, woman], " 세린은 김지현이었다. ");
-    expect(message).toContain("[p1] 性別：男｜叫法：김지현（第 2 章起）");
-    expect(message).toContain("[p2] 性別：女｜叫法：세린（第 3 章起）、김세린（第 1 章起）");
-    expect(message).toContain("【合併的原文依據】\n세린은 김지현이었다.");
+    expect(message).toContain("[p1] 性别：男｜叫法：김지현（第 2 章起）");
+    expect(message).toContain("[p2] 性别：女｜叫法：세린（第 3 章起）、김세린（第 1 章起）");
+    expect(message).toContain("【合并的原文依据】\n세린은 김지현이었다.");
   });
 
   it("叫法很多時每邊只列前面幾個，並寫出總數", () => {
@@ -41,7 +41,7 @@ describe("合併當下的性別衝突", () => {
     const message = buildGenderMessage([man, many], "근거");
     expect(message).toContain(`이름${MAX_FORMS_PER_SIDE - 1}（`);
     expect(message).not.toContain(`이름${MAX_FORMS_PER_SIDE}（`);
-    expect(message).toContain("…等共 100 個叫法");
+    expect(message).toContain("…等共 100 个叫法");
     expect(message.length).toBeLessThan(600);
   });
 });
@@ -62,13 +62,13 @@ describe("判斷的答案", () => {
     const result = await judgeGender({ model, systemPrompt: "SYSTEM" }, { sides: [man, woman], evidence: "근거" });
     expect(result).toMatchObject({ same: "yes", gender: "female", note: "第 3 章起是女性" });
     expect(model.calls[0]?.meta?.step).toBe("judge-gender");
-    expect(model.calls[0]?.messages[0]?.content).toContain("【合併的原文依據】\n근거");
+    expect(model.calls[0]?.messages[0]?.content).toContain("【合并的原文依据】\n근거");
   });
 
   it("譯者看到的性別附上判斷的說明", () => {
     expect(describeGender({ gender: "female", genderJudgment: { gender: "female", note: "第 3 章起是女性", votes: { male: 1, female: 1 } } })).toBe(
-      "女（推測）；第 3 章起是女性",
+      "女（推测）；第 3 章起是女性",
     );
-    expect(describeGender({ gender: "male" })).toBe("男（推測）");
+    expect(describeGender({ gender: "male" })).toBe("男（推测）");
   });
 });

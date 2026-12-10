@@ -15,8 +15,8 @@ export interface ReviseInput {
 }
 
 export function buildReviseMessage(input: ReviseInput): string {
-  const issues = input.issues.map((i) => `- ${i.source}：前文用「${i.previous}」，這一段用了「${i.current}」。請改成「${i.previous}」。`);
-  return [`【原文】\n${input.source}`, `【現在的譯文】\n${input.translation}`, `【要修改的地方】\n${issues.join("\n")}`].join("\n\n");
+  const issues = input.issues.map((i) => `- ${i.source}：前文用「${i.previous}」，这一段用了「${i.current}」。请改成「${i.previous}」。`);
+  return [`【原文】\n${input.source}`, `【现在的译文】\n${input.translation}`, `【要修改的地方】\n${issues.join("\n")}`].join("\n\n");
 }
 
 export interface ReviseResult {

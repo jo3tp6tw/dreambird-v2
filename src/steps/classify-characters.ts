@@ -20,7 +20,7 @@ export interface RejectedGroup {
 
 function describeCharacter(c: Character): string {
   const forms = c.forms
-    .map((f) => (f.translation ? `${f.source}（譯名：${f.translation}）` : f.source))
+    .map((f) => (f.translation ? `${f.source}（译名：${f.translation}）` : f.source))
     .join("、");
   return `[${c.id}] ${forms}`;
 }
@@ -28,7 +28,7 @@ function describeCharacter(c: Character): string {
 export function buildClassifyMessage(characters: readonly Character[], passages: readonly Passage[]): string {
   const list = characters.map(describeCharacter).join("\n");
   const refs = passages.map((p, i) => `(${i + 1}，第 ${p.chapterId} 章)\n${p.text}`).join("\n\n");
-  return `【候選角色】\n${list}\n\n【參考文本】\n${refs}`;
+  return `【候选角色】\n${list}\n\n【参考文本】\n${refs}`;
 }
 
 /** 驗證 AI 的回答：id 必須在候選組內、至少兩個。 */

@@ -36,6 +36,11 @@ const envSchema = z
    * 有設定時，翻譯完每個小塊會檢查用詞是否跟前文一致；沒設定就不檢查。
    */
   WORD_MEMORY_URL: z.string().url().optional(),
+  /**
+   * 選填：verifier 服務（poly-strata/verifier/serve_verify.py）的位址，例如 http://127.0.0.1:3330。
+   * 有設定時，詞表各步驟、視角、正文、標題每次都做 3 份再由它挑一份；用詞檢查與修改不用。沒設定就只做一份。
+   */
+  VERIFIER_URL: z.string().url().optional(),
   NOVELS_DIR: z.string().min(1).default("./data/novels"),
   PROMPTS_DIR: z.string().min(1).default("./prompts"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),

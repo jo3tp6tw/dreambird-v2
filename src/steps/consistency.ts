@@ -52,8 +52,8 @@ export interface RecordResult {
 }
 
 export function buildRecordMessage(input: RecordInput): string {
-  const items = input.items.map((it, i) => `[${i + 1}]\n原文：${it.source}\n譯文：${it.translation}`);
-  return [`【要記錄的詞】\n${input.word}`, `【段落】\n${items.join("\n\n")}`].join("\n\n");
+  const items = input.items.map((it, i) => `[${i + 1}]\n原文：${it.source}\n译文：${it.translation}`);
+  return [`【要记录的词】\n${input.word}`, `【段落】\n${items.join("\n\n")}`].join("\n\n");
 }
 
 /** 譯法必須逐字出現在那一段的譯文裡，不是的丟掉；同一段重複的只留一個。 */
@@ -138,10 +138,10 @@ export interface DecideResult {
 
 export function buildDecideMessage(input: DecideInput): string {
   const rows = input.renderings.map((r, i) => {
-    const examples = r.examples.map((e) => `  - 原文：${e.source}\n    譯文：${e.translation}`);
-    return [`■ [${i + 1}] 「${r.rendering}」：${r.count} 段；意思：${r.senses.join("／") || "（未記錄）"}`, ...examples].join("\n");
+    const examples = r.examples.map((e) => `  - 原文：${e.source}\n    译文：${e.translation}`);
+    return [`■ [${i + 1}] 「${r.rendering}」：${r.count} 段；意思：${r.senses.join("／") || "（未记录）"}`, ...examples].join("\n");
   });
-  return [`【詞】\n${input.word}`, `【這個詞在範圍內的所有譯法】\n${rows.join("\n")}`].join("\n\n");
+  return [`【词】\n${input.word}`, `【这个词在范围内的所有译法】\n${rows.join("\n")}`].join("\n\n");
 }
 
 /** 編號要在總表內、至少兩種譯法、統一用詞是其中之一；同一個譯法只能出現在一組。 */
@@ -205,15 +205,15 @@ export interface JudgeResult {
 }
 
 export function buildJudgeMessage(input: JudgeInput): string {
-  const lines = (items: readonly RecordItem[]) => items.map((e) => `原文：${e.source}\n譯文：${e.translation}`).join("\n\n");
-  const refs = input.references.map((e) => `- 原文：${e.source}\n  譯文：${e.translation}`).join("\n");
+  const lines = (items: readonly RecordItem[]) => items.map((e) => `原文：${e.source}\n译文：${e.translation}`).join("\n\n");
+  const refs = input.references.map((e) => `- 原文：${e.source}\n  译文：${e.translation}`).join("\n");
   return [
-    `【詞】${input.word}`,
-    `【這一段的譯法】「${input.current}」　【統一用詞】「${input.target}」`,
-    `【參考：用「${input.target}」的段落】\n${refs || "（無）"}`,
-    `【這一段的前文】\n${lines(input.before) || "（無）"}`,
-    `【這一段】\n原文：${input.paragraph.source}\n譯文：${input.paragraph.translation}`,
-    `【這一段的後文】\n${lines(input.after) || "（無）"}`,
+    `【词】${input.word}`,
+    `【这一段的译法】「${input.current}」　【统一用词】「${input.target}」`,
+    `【参考：用「${input.target}」的段落】\n${refs || "（无）"}`,
+    `【这一段的前文】\n${lines(input.before) || "（无）"}`,
+    `【这一段】\n原文：${input.paragraph.source}\n译文：${input.paragraph.translation}`,
+    `【这一段的后文】\n${lines(input.after) || "（无）"}`,
   ].join("\n\n");
 }
 

@@ -20,7 +20,7 @@ export function numberedBody(items: readonly ChapterItem[], indexes?: readonly n
     .map((line) => {
       const item = items[line.index] as ChapterItem;
       const no = indexes?.[line.index] ?? line.index;
-      return `[${no}] ${"title" in item ? "[標題] " : ""}${line.text}`;
+      return `[${no}] ${"title" in item ? "[标题] " : ""}${line.text}`;
     })
     .join("\n\n");
 }
@@ -34,9 +34,9 @@ export function buildExtractTermsMessage(
   const hits = findHits(glossary, itemsText(items));
   const sections: string[] = [];
   const names = hits.characters.flatMap((h) => h.presentForms);
-  if (names.length > 0) sections.push(`【這段文字裡的人名（不是術語，不要收）】\n${names.join("、")}`);
+  if (names.length > 0) sections.push(`【这段文字里的人名（不是术语，不要收）】\n${names.join("、")}`);
   if (hits.terms.length > 0) {
-    sections.push(`【已收錄的術語（不要重複輸出）】\n${hits.terms.map((t) => t.source).join("、")}`);
+    sections.push(`【已收录的术语（不要重复输出）】\n${hits.terms.map((t) => t.source).join("、")}`);
   }
   sections.push(`【文本】\n${numberedBody(items, indexes)}`);
   return sections.join("\n\n");

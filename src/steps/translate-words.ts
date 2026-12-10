@@ -43,7 +43,7 @@ export function wordsToTranslate(glossary: Glossary, items: readonly ChapterItem
 }
 
 export function genderLabel(g: "male" | "female" | "unknown"): string {
-  return g === "male" ? "男（推測）" : g === "female" ? "女（推測）" : "不明";
+  return g === "male" ? "男（推测）" : g === "female" ? "女（推测）" : "不明";
 }
 
 /** 性別加上衝突判斷的說明（例如「第 3 章起是女性」），沒有判斷過就只有性別 */
@@ -73,28 +73,28 @@ export function renderTranslateMessage(
   chunkNames: readonly { source: string; translation: string }[] = [],
 ): string {
   const lines = entries.map((w, i) => {
-    const parts = [`${i + 1}. ${w.source}（${w.kind === "person" ? "人名" : "術語"}）`];
-    if (w.genderLabel) parts.push(`性別：${w.genderLabel}`);
+    const parts = [`${i + 1}. ${w.source}（${w.kind === "person" ? "人名" : "术语"}）`];
+    if (w.genderLabel) parts.push(`性别：${w.genderLabel}`);
     if (w.siblings.length > 0) {
       parts.push(`同一角色的其他叫法：${w.siblings.map((f) => `${f.source}→${f.translation}`).join("、")}`);
     }
     if (w.batchSiblings && w.batchSiblings.length > 0) {
-      parts.push(`同一角色、這次一起翻的叫法：${w.batchSiblings.join("、")}`);
+      parts.push(`同一角色、这次一起翻的叫法：${w.batchSiblings.join("、")}`);
     }
     if (w.related.length > 0) {
-      parts.push(`看起來相關、已翻譯的詞（不一定是同一個人或同一個東西）：${w.related.map((r) => `${r.source}→${r.translation}`).join("、")}`);
+      parts.push(`看起来相关、已翻译的词（不一定是同一个人或同一个东西）：${w.related.map((r) => `${r.source}→${r.translation}`).join("、")}`);
     }
     return parts.join("｜");
   });
   const known =
     chunkTerms.length > 0
-      ? `【這段文字裡已有譯名的術語】\n${chunkTerms.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
+      ? `【这段文字里已有译名的术语】\n${chunkTerms.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
       : "";
   const names =
     chunkNames.length > 0
-      ? `【這段文字裡已有譯名的人名】\n${chunkNames.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
+      ? `【这段文字里已有译名的人名】\n${chunkNames.map((t) => `${t.source}→${t.translation}`).join("、")}\n\n`
       : "";
-  return `【要翻譯的詞】\n${lines.join("\n")}\n\n${known}${names}【文本】\n${body}`;
+  return `【要翻译的词】\n${lines.join("\n")}\n\n${known}${names}【文本】\n${body}`;
 }
 
 export function buildTranslateMessage(
@@ -121,7 +121,7 @@ export function buildTranslateMessage(
 
   const body = textLines(items).map((line) => {
     const item = items[line.index] as ChapterItem;
-    return "title" in item ? `[標題] ${line.text}` : line.text;
+    return "title" in item ? `[标题] ${line.text}` : line.text;
   });
   // 翻術語時才附上這段文字裡已有譯名的術語和人名（術語裡包含它們時，譯名要接得起來）
   const forTerms = words.some((w) => w.kind === "term");
@@ -193,8 +193,8 @@ export async function translateChunk(
 
 /** 給模型的說明：文本不是連續的一段，而是這批詞在作品各處出現的段落；同一批有相同部分的詞要一致。 */
 const BATCH_NOTE =
-  "（以下是這些詞在作品各處出現的段落，依章節順序排列，段落之間不一定相連。" +
-  "清單裡的詞如果有相同的部分（同樣的字），那一部分要用一樣的譯法。）";
+  "（以下是这些词在作品各处出现的段落，依章节顺序排列，段落之间不一定相连。" +
+  "清单里的词如果有相同的部分（同样的字），那一部分要用一样的译法。）";
 
 /**
  * 組多章模式一批的 user 訊息：格式與逐章的相同（同一份 system prompt），文本換成這批詞的參考段落。

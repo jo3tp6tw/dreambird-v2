@@ -25,13 +25,13 @@ const genderName = (g: Gender) => (g === "male" ? "男" : g === "female" ? "女"
 function describeSide(character: Character): string {
   const shown = character.forms.slice(0, MAX_FORMS_PER_SIDE);
   const forms = shown.map((f) => `${f.source}（第 ${f.firstChapter} 章起）`).join("、");
-  const more = character.forms.length > shown.length ? `…等共 ${character.forms.length} 個叫法` : "";
-  return `[${character.id}] 性別：${genderName(character.gender)}｜叫法：${forms}${more}`;
+  const more = character.forms.length > shown.length ? `…等共 ${character.forms.length} 个叫法` : "";
+  return `[${character.id}] 性别：${genderName(character.gender)}｜叫法：${forms}${more}`;
 }
 
 /** 要合併的各邊（叫法與性別）與這次合併的原文依據 */
 export function buildGenderMessage(sides: readonly Character[], evidence: string): string {
-  return [`【要合併的各邊】\n${sides.map(describeSide).join("\n")}`, `【合併的原文依據】\n${evidence.trim()}`].join("\n\n");
+  return [`【要合并的各边】\n${sides.map(describeSide).join("\n")}`, `【合并的原文依据】\n${evidence.trim()}`].join("\n\n");
 }
 
 /** 兩邊以上、而且有確定是男的、也有確定是女的：合併的當下性別衝突 */

@@ -99,12 +99,12 @@ describe("視角流程：輸入", () => {
       entries,
       previousPov: { start: 0, person: "first", narrator: "백나현" },
     });
-    expect(message).toContain("[p1] 나현이（性別：不明）");
-    expect(message).toContain("[0][標題] 1화");
+    expect(message).toContain("[p1] 나현이（性别：不明）");
+    expect(message).toContain("[0][标题] 1화");
     expect(message).toContain("[3] 도현은 형을 생각했다.");
     expect(message).not.toContain("***");
-    expect(message).toContain("第一人稱，「我」是 백나현");
-    expect(message).not.toContain("術語");
+    expect(message).toContain("第一人称，「我」是 백나현");
+    expect(message).not.toContain("术语");
   });
 });
 
@@ -132,7 +132,7 @@ describe("視角流程：視角是空的時重問", () => {
     const messages = model.calls[1]?.messages ?? [];
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
     expect(messages[1]?.content).toBe(answer([]));
-    expect(messages[2]?.content).toContain("空陣列");
+    expect(messages[2]?.content).toContain("空阵列");
   });
 
   it("全部無效時重問，回饋寫出被剔除的 start 與原因", async () => {

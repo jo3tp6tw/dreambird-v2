@@ -62,7 +62,7 @@ export interface PresentCharacter {
 export function numberedBody(entries: readonly IndexedItem[]): string {
   return entries
     .flatMap(({ index, item }) => {
-      if ("title" in item) return [`[${index}][標題] ${item.title}`];
+      if ("title" in item) return [`[${index}][标题] ${item.title}`];
       if ("paragraph" in item) return [`[${index}] ${item.paragraph}`];
       return [];
     })
@@ -71,9 +71,9 @@ export function numberedBody(entries: readonly IndexedItem[]): string {
 
 export function describePov(segment: PovSegment, describe: (form: string) => string): string {
   if (segment.person === "first") {
-    return segment.narrator ? `第一人稱，「我」是 ${describe(segment.narrator)}` : "第一人稱，「我」是誰不明";
+    return segment.narrator ? `第一人称，「我」是 ${describe(segment.narrator)}` : "第一人称，「我」是谁不明";
   }
-  return segment.viewpoint ? `第三人稱，視角跟著 ${describe(segment.viewpoint)}` : "第三人稱，沒有固定跟著某個角色";
+  return segment.viewpoint ? `第三人称，视角跟着 ${describe(segment.viewpoint)}` : "第三人称，没有固定跟着某个角色";
 }
 
 export function buildPovMessage(args: {
@@ -87,13 +87,13 @@ export function buildPovMessage(args: {
   const characters =
     args.present.length > 0
       ? args.present
-          .map(({ character, presentForms }) => `[${character.id}] ${presentForms.join("、")}（性別：${describeGender(character)}）`)
+          .map(({ character, presentForms }) => `[${character.id}] ${presentForms.join("、")}（性别：${describeGender(character)}）`)
           .join("\n")
-      : "（沒有）";
-  sections.push(`【這段出現的已知角色】\n${characters}`);
+      : "（没有）";
+  sections.push(`【这段出现的已知角色】\n${characters}`);
 
   if (args.previousPov) {
-    sections.push(`【前一段的視角】\n${describePov(args.previousPov, (form) => form)}`);
+    sections.push(`【前一段的视角】\n${describePov(args.previousPov, (form) => form)}`);
   }
 
   sections.push(`【文本】\n${numberedBody(args.entries)}`);
@@ -189,20 +189,20 @@ export function mergeAdjacent(segments: readonly PovSegment[]): PovSegment[] {
 export const MAX_POV_ATTEMPTS = 2;
 
 const REJECT_REASON_TEXT: Record<RejectedPov["reason"], string> = {
-  "not-a-text-line": "start 不是文本裡的段落編號",
-  "duplicate-start": "start 和另一段重複",
+  "not-a-text-line": "start 不是文本里的段落编号",
+  "duplicate-start": "start 和另一段重复",
 };
 
 /** 上一次的回答沒有任何有效的視角時，告訴模型原因並要求重新輸出。 */
 export function buildPovFeedback(rejected: readonly RejectedPov[], answerWasEmpty: boolean): string {
   const lines: string[] = [];
   if (answerWasEmpty) {
-    lines.push("你的 pov 是空陣列。每段文本都有敘述視角，pov 至少要有一段，不可以是空陣列。");
+    lines.push("你的 pov 是空阵列。每段文本都有叙述视角，pov 至少要有一段，不可以是空阵列。");
   } else {
-    lines.push("你的 pov 裡每一段都沒有通過檢查：");
+    lines.push("你的 pov 里每一段都没有通过检查：");
     for (const r of rejected) lines.push(`- start ${r.start}：${REJECT_REASON_TEXT[r.reason]}`);
   }
-  lines.push("請重新輸出完整的 JSON。pov 至少一段，第一段從文本的第一個段落開始。");
+  lines.push("请重新输出完整的 JSON。pov 至少一段，第一段从文本的第一个段落开始。");
   return lines.join("\n");
 }
 

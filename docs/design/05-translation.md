@@ -1,7 +1,7 @@
-# 設計文檔 05：翻譯流程（視角、翻譯、檢查、修改、標題）
+# 設計文檔 05：翻譯流程（視角、翻譯、檢查、修改、複查、標題）
 
 > 狀態：v2（已實作）
-> 範圍：章節的翻譯：視角、翻譯正文（含翻譯後的檢查與修改）、翻譯標題。
+> 範圍：章節的翻譯：視角、翻譯正文（含翻譯後的檢查與修改）、複查、翻譯標題。
 > 前置：`02-data-and-storage.md`（章節、切分、譯文檔）、`03-glossary-extraction.md`（詞表）。
 >
 > v2 變更：
@@ -16,6 +16,7 @@
 |---|---|---|
 | `pov` | 大塊（通常就是整章） | 標出敘述視角 |
 | `translate-text` | 小塊（500 字），依序 | 每個小塊：**翻譯 → 檢查 → 修改**，三步都做完才成為下一個小塊的前文 |
+| `review-text` | 大塊挑、逐段改 | 只看譯文挑出可疑的段落，再逐段對照原文修改（§6.5） |
 | `translate-title` | 一章一次 | 翻這章所有的標題；參考前一章標題與相關內文 |
 
 - **前提**：這一章的詞表流程全部完成。`pov`、`translate-text` 不要求前一章已翻譯；`translate-title` 要求前一章的標題已翻譯（第一章例外）。
@@ -69,6 +70,17 @@
 - **只翻 `paragraph`。** 標題由標題流程翻譯；`skip` 不送給模型，譯文原樣複製。標題在譯文檔裡先寫 `{ "title": null }`。
 - `lines` 必須剛好涵蓋這個小塊所有的 `paragraph`，每段一次、不能有多的、不能是空字串。不符合時重問一次，還是不符合就讓階段失敗。
 - 詞表一致性（只寫進報告，不重試）：原文出現某個已有譯名的詞表詞，譯文卻沒有包含那個譯名。
+
+### 翻多份再挑（選用）
+
+設定 `VERIFIER_URL` 時，每個小塊用同樣的輸入翻 3 份（`TRANSLATE_CANDIDATES`），由 verifier 挑一份，再進入下面的檢查。逐章與多章模式都適用。
+
+- 每份先過上面的程式檢查，不合格（包括不是合法 JSON）的淘汰；內容相同的只留一份。剩兩份以上才呼叫 verifier。
+- 3 份都不合格時再翻一輪，還是不行就讓階段失敗。
+- verifier 兩兩比較候選，從評分字母的 logprobs 算分數。評分標準在 `prompts/verify-translation/`，只用一條：每多一條，比較次數多一倍。3 份候選通常比較 4 次。
+- verifier 連不上或給不出可讀的分數，階段就失敗，不會自己選一份。
+- 報告的 `selection` 記下候選數、淘汰原因、選了哪一份與分數。各份譯文在呼叫紀錄裡；verifier 自己的呼叫不在呼叫紀錄，也不算進用量。
+- 候選要有差異才有得挑，所以翻譯的 temperature 不能是 0。PolyStrata adapter 在取樣時每次帶隨機的 seed（伺服器預設是固定的）。
 
 ## 5. 檢查（`translate-text` 的第二步）
 
@@ -126,6 +138,18 @@ Python 的本機 HTTP 服務（`sidecar/server.py`），由 `WORD_MEMORY_URL` �
 
 測試：`python -m unittest test_memory`（不用模型）；`python smoke.py`（用真的模型）。
 
+## 6.5 複查（`review-text`）
+
+整章翻完之後做，目的是抓**意思翻錯**的地方（用詞跟前文一致是 §5 的事）。程式：`src/steps/review-text.ts`。
+
+1. **挑**（`pick-doubtful`）：每個大塊只給譯文，不給原文，讓模型挑出需要回頭對照原文的段落，有一點可疑就挑。同樣的請求做 2 次（`PICK_ROUNDS`），結果合在一起；不存在的編號丟掉。譯文跟原文一樣的段落（例如分隔線）不列入。
+2. **改**（`fix-translation`）：挑出的每一段各一次請求，附**所在大塊**的全部原文與譯文，並寫明只改哪一段、挑的時候覺得哪裡可疑。模型先寫原文的意思（`meaning`），再給這一段的譯文（`text`）；沒翻錯就照原樣。
+
+- 附的譯文一律是複查前的，全部改完才一起套用到譯文檔與分析檔。這樣同一個大塊的每次請求開頭都一樣，伺服器可以重用。
+- 改出來是空的、還是韓文的不採用，保留原譯文，記在報告的 `rejected`。
+- 每個大塊挑完、每一段改完都存進度；中途失敗後再執行，從沒做完的地方接著做。
+- 這個功能加入之前就翻完的章節沒有複查紀錄，再執行 `translate` 時只會補做複查。
+
 ## 7. 分析檔
 
 位置：`<novelId>/analysis/<chapterId>.json`，人可以直接查看。寫入用暫存檔加 rename。
@@ -144,6 +168,12 @@ Python 的本機 HTTP 服務（`sidecar/server.py`），由 `WORD_MEMORY_URL` �
     "lines": [{ "index": 1, "text": "…" }],
     "completedAt": "ISO 時間"
   },
+  "review": {
+    "chunksPicked": 1,
+    "picks": [{ "index": 1, "reasons": ["…"] }],
+    "fixes": [{ "index": 1, "before": "…", "after": "…", "changed": true, "meaning": "…" }],
+    "completedAt": "ISO 時間"
+  },
   "title": {
     "completedAt": "ISO 時間",
     "lines": [{ "index": 0, "text": "…" }]
@@ -151,14 +181,14 @@ Python 的本機 HTTP 服務（`sidecar/server.py`），由 `WORD_MEMORY_URL` �
 }
 ```
 
-`lines` 是檢查、修改之後的譯文。每個小塊的檢查結果（查到哪些詞、對照哪些段落、問題、被丟棄的回報、修改前後的譯文）在 `translate-text` 的報告裡；
+`translate.lines` 是檢查、修改之後的譯文；複查完成後換成複查後的譯文。每個小塊的檢查結果（查到哪些詞、對照哪些段落、問題、被丟棄的回報、修改前後的譯文）在 `translate-text` 的報告裡；
 檢查和修改的每次呼叫記在 `translate-text` 的呼叫紀錄裡，用 `step` 分辨（`translate-text`／`check-consistency`／`revise-text`）。
 
 第 1 版的分析檔（有 `pretranslate`、`tempTerms`、`chapterTerms`）不相容，要重新翻譯。
 
 ## 8. 標題（`translate-title`）
 
-前提：這章的 `translate-text` 已完成；前一章有標題的話，前一章的標題要已經翻譯（否則 `previous_not_done`；整章一次跑完時一開始就檢查）。這章沒有標題時不呼叫 AI，直接完成。
+前提：這章的 `review-text` 已完成；前一章有標題的話，前一章的標題要已經翻譯（否則 `previous_not_done`；整章一次跑完時一開始就檢查）。這章沒有標題時不呼叫 AI，直接完成。
 
 ### 輸入
 
@@ -183,15 +213,15 @@ BM25 的斷詞：標點換成空白、照空白切成語節，每個語節切成
 
 ## 9. 單獨管理
 
-沿用詞表階段的端點（`/stages/:stage`），`:stage` 多了 `pov`、`translate-text`、`translate-title`；另有一次把三個都跑完的端點（文檔 04）。
+沿用詞表階段的端點（`/stages/:stage`），`:stage` 多了 `pov`、`translate-text`、`review-text`、`translate-title`；另有一次把四個都跑完的端點（文檔 04）。
 
 - 執行 `pov` 前，這一章的詞表流程要全部完成（`glossary_not_done`）；之後每個階段都要前一個階段完成（`stage_order`）；`translate-title` 另外要求前一章的標題已翻譯（`previous_not_done`）。
 - 已完成的要明確帶 `rerun: true` 才能重跑；之後的階段已開始（有任何進度）時要先重設（`later_stages_done`）。
-- `translate-text` 沒完成時再執行，就是從斷掉的小塊繼續。
-- 重設會連同之後的階段一起清掉：重設 `pov` 刪除整個分析檔；重設 `translate-text` 清翻譯進度與標題翻譯；重設 `translate-title` 只清標題翻譯。已寫出的 `translations/` 檔案不刪除，下次完成時覆蓋。
+- `translate-text` 沒完成時再執行，就是從斷掉的小塊繼續；`review-text` 沒完成時，從沒挑的大塊、沒改的段落繼續。
+- 重設會連同之後的階段一起清掉：重設 `pov` 刪除整個分析檔；重設 `translate-text` 清翻譯進度、複查與標題翻譯；重設 `review-text` 清複查與標題翻譯（已經改過的譯文不還原）；重設 `translate-title` 只清標題翻譯。已寫出的 `translations/` 檔案不刪除，下次完成時覆蓋。
 - 前文記憶連不上時回 502 `word_memory_unavailable`。
 
-設定檔（`PROFILES_FILE`）裡，檢查和修改的步驟名稱是 `check`、`revise`。
+設定檔（`PROFILES_FILE`）裡，檢查和修改的步驟名稱是 `check`、`revise`；複查的挑和改是 `pick`、`fix`。
 
 ## 9.5 多章模式（選用）
 
@@ -209,6 +239,7 @@ BM25 的斷詞：標點換成空白、照空白切成語節，每個語節切成
   - 範圍之前已經發布的章節不屬於多章模式（那要用逐章流程）。
 - 紀錄：階段紀錄的 `consistency` 欄位記各步驟的數量（詞數、記錄的段落×詞、初步判斷的詞數、標出的組數、逐段判斷數、要改的、採用與沒採用的修改）。
 - **不檢查**：請求本體 `check: false`（pipeline 用 `--no-check`）時跳過檢查，直接採用初譯。逐章的 `translate` 也接受同一個欄位。
+- **複查**：各章同時跑，章內依序，做法跟逐章一樣（§6.5）。進度存在各章的分析檔。
 - **標題**：每次 5 章一起翻（`TITLE_BATCH_CHAPTERS`），每章附最多 3 段相關內文（最終譯文），並附前一批最後一章的標題；批與批之間依序。user 訊息說明這是連續幾章、同一系列的標題格式要一致；模型用這批的編號回答。
 - **紀錄**：每個階段的耗時、呼叫次數、同時最多幾個請求、token；中途失敗時，初譯、檢查、標題的呼叫結果存在 `batch-checkpoints/`，重跑時取用（檢查的暫存以「段落＋對照的前文內容」為鍵，前文變了就不會誤用）。
 

@@ -62,12 +62,12 @@ export interface RejectedIssue {
 
 export function buildCheckMessage(input: CheckInput): string {
   const words = input.words.map((w, i) => {
-    const past = w.past.map((p) => `  - 原文：${p.source}\n    譯文：${p.translation}`);
+    const past = w.past.map((p) => `  - 原文：${p.source}\n    译文：${p.translation}`);
     return [`■ [${i + 1}] ${w.word}`, ...past].join("\n");
   });
   return [
-    `【這一段】\n原文：${input.source}\n譯文：${input.translation}`,
-    `【要檢查的詞，以及它在前文出現過的段落】\n${words.join("\n")}`,
+    `【这一段】\n原文：${input.source}\n译文：${input.translation}`,
+    `【要检查的词，以及它在前文出现过的段落】\n${words.join("\n")}`,
   ].join("\n\n");
 }
 

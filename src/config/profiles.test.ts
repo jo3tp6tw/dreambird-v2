@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -57,6 +57,11 @@ describe("每個步驟單獨設定", () => {
 describe("polystrata（本機）", () => {
   const local = () => buildProfiles({ provider: "polystrata", model: "qwen3.6", maxTokens: 1000 });
 
+  it("逾時 30 分鐘，其他供應商維持 10 分鐘", () => {
+    expect(new Set(local().map((p) => p.timeoutMs))).toEqual(new Set([1_800_000]));
+    expect(new Set(defaults().map((p) => p.timeoutMs))).toEqual(new Set([600_000]));
+  });
+
   it("預設 profile 用 polystrata 的 options，沒有快取欄位", () => {
     const profiles = local();
     expect(new Set(profiles.map((p) => p.provider))).toEqual(new Set(["polystrata"]));
@@ -109,6 +114,31 @@ describe("LLM_PROVIDER（環境變數）", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("config/profiles.qwen4.json", () => {
+  it("每個步驟都套用 Qwen4 思考模式的建議值", async () => {
+    const overrides = parseProfileOverrides(JSON.parse(await readFile("config/profiles.qwen4.json", "utf8")));
+    const profiles = applyOverrides(buildProfiles({ provider: "polystrata", model: "m", maxTokens: 1 }), overrides);
+    for (const p of profiles) {
+      expect(p.options).toEqual({
+        maxTokens: 16384,
+        temperature: 1,
+        topP: 0.95,
+        topK: 20,
+        presencePenalty: 0,
+        reasoningEffort: "high",
+        thinkingTokenBudget: 12288,
+      });
+    }
+  });
+});
+
+describe("VERIFIER_URL", () => {
+  it("有設定時可以啟動（評分標準的 prompt 檔存在）", async () => {
+    const env = parseEnv({ LLM_PROVIDER: "polystrata", POLYSTRATA_MODEL: "m", VERIFIER_URL: "http://127.0.0.1:3330" });
+    await expect(composeApp(env)).resolves.toBeDefined();
   });
 });
 

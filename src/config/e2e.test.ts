@@ -38,7 +38,7 @@ class FakeOpenRouter {
       // 人名和術語的譯名步驟輸出格式一樣，從清單的標示分辨
       const user = (body.messages ?? []).find((m: { role: string }) => m.role === "user")?.content ?? "";
       const byKeys = stepFromSchemaKeys(keys);
-      const step = byKeys === "translate-names" && String(user).includes("（術語）") ? "translate-terms" : byKeys;
+      const step = byKeys === "translate-names" && String(user).includes("（术语）") ? "translate-terms" : byKeys;
       const received: Received = { headers: req.headers, body, step };
       const index = this.received.push(received) - 1;
       const override = this.overrides[index];
@@ -132,7 +132,7 @@ describe("端到端：整條流程", () => {
     // 各步驟依序發出請求；每章 提取人名 → 提取術語 → (分類) → 合併 → 人名譯名 → 術語譯名
     expect(fake.steps()).toEqual([
       "extract-names", "extract-terms", "merge-characters", "translate-names", "translate-terms", // 第 1 章
-      "extract-names", "extract-terms", "classify-characters", "merge-characters", "translate-names", // 第 2 章（沒有新術語）
+      "extract-names", "extract-terms", "classify-characters", "merge-characters", "translate-names", // 第 2 章（沒有新术语）
     ]);
 
     // 請求內容
@@ -150,11 +150,11 @@ describe("端到端：整條流程", () => {
     const systemOf = (step: string) =>
       fake.received.find((r) => r.step === step)?.body.messages[0].content as string;
     expect(systemOf("extract-names")).toContain("人名表");
-    expect(systemOf("extract-terms")).toContain("術語表");
-    expect(systemOf("classify-characters")).toContain("候選角色");
-    expect(systemOf("merge-characters")).toContain("性別");
-    expect(systemOf("translate-names")).toContain("被收進人名表的詞");
-    expect(systemOf("translate-terms")).toContain("還沒有譯名的術語");
+    expect(systemOf("extract-terms")).toContain("术语表");
+    expect(systemOf("classify-characters")).toContain("候选角色");
+    expect(systemOf("merge-characters")).toContain("性别");
+    expect(systemOf("translate-names")).toContain("被收进人名表的词");
+    expect(systemOf("translate-terms")).toContain("还没有译名的术语");
 
     // 翻譯請求帶有同角色已翻譯的叫法
     const lastTranslate = fake.received.at(-1)?.body.messages[1].content as string;
@@ -184,7 +184,7 @@ describe("端到端：整條流程", () => {
       expect(entry.request.system).toBe(wire.find((m) => m.role === "system")?.content); // 真正的 prompt 檔內容
       expect(entry.profile).toMatchObject({ id: received.step, model: "test/model", options: { maxTokens: 32768, reasoning: { effort: "high" } } });
       expect(entry.response.usage.inputTokens).toBe(120);
-      expect(JSON.stringify(entry.profile)).not.toContain("test-key"); // 紀錄裡沒有金鑰
+      expect(JSON.stringify(entry.profile)).not.toContain("test-key"); // 纪录里没有金钥
     }
 
     // 翻譯那次的紀錄裡看得到「同一角色已有的譯名」這個參考

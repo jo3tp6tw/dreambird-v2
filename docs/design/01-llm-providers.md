@@ -362,6 +362,8 @@ type Middleware = (next: LlmModel) => LlmModel;
 組裝順序（外到內）：`usage → fallback → retry → timeout → 綁定後的 model`。
 fallback 的每個備援 `LlmModel` 各自帶有自己 profile 的 retry 與 timeout。
 
+**問 3 份再挑一份（`withBestOf`）**：設定 `VERIFIER_URL` 時，包在 retry 外面。同一個問題問 3 次，格式不對的淘汰，內容相同（不看順序）的只留一份；剩兩份以上才由 verifier 挑。verifier 出錯就失敗，不會自己選一份。用量是 3 份的總和，不含 verifier。用在提取人名、提取術語、分類、合併、人名與術語譯名、視角、標題，評分標準在 `prompts/verify-<步驟>/`。正文有自己的做法（文檔 05 §4）；用詞檢查與修改不用。
+
 ## 9. Prompt variant
 
 - prompt 模板放 `prompts/`，以「步驟名稱 × variant」索引，例如 `translate/default`、`translate/claude`。
@@ -485,9 +487,11 @@ fallback 的每個備援 `LlmModel` 各自帶有自己 profile 的 retry 與 tim
 實作位於 `adapters/llm/polystrata/`。PolyStrata 是本機的推理伺服器（Strata 的分支，不是 llama.cpp），提供 OpenAI 相容的 `POST /v1/chat/completions`。
 
 - **選用**：環境變數 `LLM_PROVIDER=polystrata`（預設 `openrouter`）。連線設定 `POLYSTRATA_BASE_URL`（預設 `http://127.0.0.1:8080/v1`）、`POLYSTRATA_API_KEY`（選填）、`POLYSTRATA_MODEL`（必填，伺服器 config 的 `model_name`）。
-- **Options**：`maxTokens`（必填）、`temperature`、`reasoningEffort`（`none|low|medium|high|xhigh`）。
+- **Options**：`maxTokens`（必填）、`temperature`、`reasoningEffort`（`none|low|medium|high|xhigh`）、`topP`、`topK`、`presencePenalty`、`thinkingTokenBudget`。
+- **seed**：`temperature` 不是 0 時，每次請求帶隨機的 `seed`（伺服器沒收到時用固定的 0，同一個提示可能得到一樣的答案）。
 - **JSON 輸出**：送 `response_format: json_schema`，但伺服器是「提示加驗證」（無約束式解碼），所以仍在客戶端用 zod 再驗一次。伺服器驗證失敗回 502 `structured_output_failed` → `schema_validation`。
 - **錯誤**：連不上 → `network`；409 `model_busy`、429 → 可重試。其餘對應見 `errors.ts`。超過 context 的訊息格式未實測，以字樣判斷。
 - **同一時間只處理一個請求**，其餘排隊；retry 與 timeout 仍由 middleware 負責。
+- **逾時**：預設 30 分鐘（`timeoutMs`，含排隊）。adapter 用 `undici` 取消 Node 內建 fetch 的 5 分鐘無回應限制，所以只有 `timeoutMs` 會中止請求。
 - **刻意不做**：快取控制。伺服器有 `strata_prefix`（釘住共用前綴，同時只能一個）與 slot save/restore，但先觀察引擎預設的前綴重用行為，再決定是否調整訊息順序（穩定內容在前）與流程順序。
 - **待實測**：引擎預設是否重用前綴、`usage.prompt_tokens_details.cached_tokens` 的實際值、context 超長的錯誤格式。

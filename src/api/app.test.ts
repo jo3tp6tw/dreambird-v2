@@ -27,7 +27,7 @@ function appWith(handler: Parameters<typeof createHandlerModel>[0] = scriptedHan
     novels: createFsNovelStore(root),
     glossaries: createFsGlossaryStore(root),
     reports: createFsReportStore(root),
-    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
+    steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, pick: step, fix: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
   });
   return { app, model };
@@ -60,7 +60,7 @@ describe("翻譯端點", () => {
         return { lines };
       }
       if (step === "translate-title") {
-        const titles = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `標題${m[1]}` }));
+        const titles = [...user.matchAll(/^\[(\d+)\]/gm)].map((m) => ({ index: Number(m[1]), text: `标题${m[1]}` }));
         return { titles };
       }
       return scriptedHandler(input);
@@ -79,7 +79,7 @@ describe("翻譯端點", () => {
     expect((await res.json()).translateText.totalChunks).toBe(1);
 
     const translation = await (await app.request("/novels/novel-a/chapters/c1/translation")).json();
-    expect(translation.items).toEqual([{ title: "標題0" }, { paragraph: "譯1" }, { skip: "***" }, { paragraph: "譯3" }]);
+    expect(translation.items).toEqual([{ title: "标题0" }, { paragraph: "譯1" }, { skip: "***" }, { paragraph: "譯3" }]);
     const analysis = await (await app.request("/novels/novel-a/chapters/c1/analysis")).json();
     expect(analysis.translate.chunksDone).toBe(1);
     expect((await app.request("/novels/novel-a/chapters/c1/stages/translate-text")).status).toBe(200);
@@ -176,7 +176,7 @@ describe("POST 處理一章", () => {
     const app = createApp({
       novels: createFsNovelStore(root),
       glossaries: createFsGlossaryStore(root),
-      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, pick: step, fix: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
 
@@ -259,6 +259,7 @@ describe("單獨管理每個階段", () => {
       { stage: "translate-terms", completed: false, hasReport: false },
       { stage: "pov", completed: false, hasReport: false },
       { stage: "translate-text", completed: false, hasReport: false },
+      { stage: "review-text", completed: false, hasReport: false },
       { stage: "translate-title", completed: false, hasReport: false },
     ]);
 
@@ -321,7 +322,7 @@ describe("單獨管理每個階段", () => {
         append: async (_n, c, e) => void traces.set(`${c}/${e.stage}`, [...(traces.get(`${c}/${e.stage}`) ?? []), e]),
         read: async (_n, c, s) => (traces.get(`${c}/${s}`) ?? []) as never,
       },
-      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, translateTitle: step },
+      steps: { extractNames: step, extractTerms: step, classify: step, merge: step, translateNames: step, translateTerms: step, pov: step, translateText: step, pick: step, fix: step, translateTitle: step },
     analyses: createFsAnalysisStore(root),
     });
     traces.set("c1/extract-names", [{ stage: "extract-names", request: { messages: [] } }]);
